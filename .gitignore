@@ -3,3 +3,4 @@
 *.log
 .DS_Store
 /dist-installers
+.intentionally-empty-file.o
