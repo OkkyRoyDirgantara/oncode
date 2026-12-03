@@ -328,13 +328,20 @@ async fn the_editor_context_menu_runs_line_history_for_the_clicked_line(cx: &mut
     cx.run_until_parked();
     let cursor = cx.update(|cx| state.read(cx).selected_range().start);
     assert!((2..=3).contains(&cursor), "the cursor moved to the clicked line (offset {cursor})");
-    let has_items = window.update(cx, |window, cx| {
-        window.render_frame(cx);
-        window.try_find_by_label("Go to Definition").is_some() && window.try_find_by_label("Command Palette…").is_some()
-    });
-    assert!(has_items, "the menu shows OnCode's commands");
-    click_label(&window, cx, "Git");
-    click_label(&window, cx, "Line History");
+    if cfg!(target_os = "linux") {
+        // Only Linux draws the menu (a popup in the window); macOS and Windows show the system's own menu,
+        // which a headless test cannot see. Its content is checked by the builder's unit tests there.
+        let has_items = window.update(cx, |window, cx| {
+            window.render_frame(cx);
+            window.try_find_by_label("Go to Definition").is_some() && window.try_find_by_label("Command Palette…").is_some()
+        });
+        assert!(has_items, "the menu shows OnCode's commands");
+        click_label(&window, cx, "Git");
+        click_label(&window, cx, "Line History");
+    } else {
+        // What the menu's item runs, for the line the right-click moved the cursor to.
+        assert!(window.run_command(cx, "git.lineHistory"));
+    }
     window
         .wait_until(cx, "line history tab", |_, cx| {
             workbench.read(cx).active_content().and_then(|c| c.as_any().downcast_ref::<ViewTab<GraphTab>>().map(|t| t.0.clone())).is_some_and(|tab| !tab.read(cx).is_loading() && !tab.read(cx).rows().is_empty())
