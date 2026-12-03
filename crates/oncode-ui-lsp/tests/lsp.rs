@@ -223,3 +223,16 @@ async fn signature_help_follows_the_call_being_typed(cx: &mut TestAppContext) {
     key(&window, cx, "escape");
     assert_eq!(cx.update(|cx| active(cx)), None, "Escape closes it");
 }
+
+/// The breadcrumbs use the language server's nested symbols (the text patterns would not find these in a
+/// `.txt` file): the cursor in a method of a class shows both.
+#[gpui_kit::test]
+async fn breadcrumbs_use_the_language_servers_nested_symbols(cx: &mut TestAppContext) {
+    let app = TestApp::new(cx);
+    let project = app.project(&[("a.txt", "class Shop\n    def buy\n    def sell\ndef main\n")]);
+    let (window, workbench) = open_with_server(&app, &project, "a.txt", cx).await;
+    let (view, _, state) = cx.update(|cx| active_file(workbench.read(cx), cx).unwrap());
+    let offset = "class Shop\n    def buy\n    def se".len();
+    cx.update(|cx| state.update(cx, |state, cx| state.set_selected_range(offset..offset, cx)));
+    window.wait_until(cx, "nested symbols from the server", |_, cx| view.read(cx).breadcrumb_symbols(cx).into_iter().map(|(name, _, _)| name).collect::<Vec<_>>() == ["Shop", "sell"]).await;
+}

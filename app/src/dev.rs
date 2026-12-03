@@ -3,6 +3,7 @@
 //!
 //! `ONCODE_DEV_SCRIPT` holds a JSON list, e.g.
 //! `[{"wait":800},{"open":"/project/src/main.rs"},{"command":"workbench.togglePanel"}]`.
+//! `{"mark":"name"}` tells a screenshot script (through `ONCODE_DEV_MARKS`) that a step was reached.
 
 use std::time::Duration;
 
@@ -24,6 +25,17 @@ pub fn run_script(cx: &mut App) {
         for step in steps {
             if let Some(ms) = step.get("wait").and_then(Value::as_u64) {
                 cx.background_executor().timer(Duration::from_millis(ms)).await;
+                continue;
+            }
+            // `{"mark":"name"}` appends the name to the file in `ONCODE_DEV_MARKS`, so a screenshot script
+            // knows when a step has been reached.
+            if let Some(name) = step.get("mark").and_then(Value::as_str) {
+                if let Some(path) = std::env::var_os("ONCODE_DEV_MARKS") {
+                    use std::io::Write as _;
+                    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                        let _ = writeln!(file, "{name}");
+                    }
+                }
                 continue;
             }
             cx.background_executor().timer(Duration::from_millis(150)).await;

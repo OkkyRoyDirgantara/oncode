@@ -33,6 +33,59 @@ pub struct SymbolItem {
     pub column: u32,
     /// Nesting depth in the file's outline; 0 at the top.
     pub depth: usize,
+    /// The whole symbol (its body too), for finding the symbols that contain the cursor.
+    pub extent: SymbolExtent,
+}
+
+/// Where a symbol starts and ends in its file, its body included: lines from 1, columns in characters
+/// from 0. A symbol found by text patterns only knows its lines (see [`SymbolExtent::lines`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SymbolExtent {
+    pub start_line: u32,
+    pub start_column: u32,
+    pub end_line: u32,
+    pub end_column: u32,
+}
+
+impl SymbolExtent {
+    pub fn new(start: (u32, u32), end: (u32, u32)) -> Self {
+        Self { start_line: start.0, start_column: start.1, end_line: end.0, end_column: end.1 }
+    }
+
+    /// Only a position is known.
+    pub fn at(line: u32, column: u32) -> Self {
+        Self::new((line, column), (line, column))
+    }
+
+    /// Whole lines `start..=end`.
+    pub fn lines(start: u32, end: u32) -> Self {
+        Self::new((start, 0), (end, u32::MAX))
+    }
+
+    pub fn contains(&self, line: u32, column: u32) -> bool {
+        (self.start_line, self.start_column) <= (line, column) && (line, column) <= (self.end_line, self.end_column)
+    }
+}
+
+/// The symbols that contain a position (line from 1, column in characters), outermost first.
+pub fn symbols_at(items: &[SymbolItem], line: u32, column: u32) -> Vec<&SymbolItem> {
+    let mut found: Vec<&SymbolItem> = items.iter().filter(|item| item.extent.contains(line, column)).collect();
+    // Outer symbols start earlier, or at the same place and end later.
+    found.sort_by(|a, b| {
+        (a.extent.start_line, a.extent.start_column).cmp(&(b.extent.start_line, b.extent.start_column)).then((b.extent.end_line, b.extent.end_column).cmp(&(a.extent.end_line, a.extent.end_column))).then(a.depth.cmp(&b.depth))
+    });
+    found
+}
+
+/// Text-pattern symbols know where they start; each ends on the line before the next symbol at the same
+/// or a lower depth (or at the end of the file). Exact for indentation-based languages, close elsewhere.
+pub fn fill_text_extents(items: &mut [SymbolItem], last_line: u32) {
+    for index in 0..items.len() {
+        let depth = items[index].depth;
+        let next = items[index + 1..].iter().find(|item| item.depth <= depth).map(|item| item.line);
+        let end = next.map_or(last_line, |line| line.saturating_sub(1)).max(items[index].line);
+        items[index].extent = SymbolExtent::lines(items[index].line, end);
+    }
 }
 
 /// The symbols of one file. `None` (immediately, or from the task) means this provider cannot answer
@@ -58,13 +111,21 @@ pub fn register_workspace_symbol_provider(provider: impl Fn(&WeakEntity<Workbenc
     cx.default_global::<SymbolProviders>().workspace.push(Rc::new(provider));
 }
 
+/// The registered providers of a file's symbols, in the order they are asked.
+pub(crate) fn document_symbol_providers(cx: &App) -> Vec<DocumentSymbolProvider> {
+    cx.try_global::<SymbolProviders>().map(|p| p.document.clone()).unwrap_or_default()
+}
+
 /// The outline of the buffer's text from the text patterns, for when no provider answers.
-fn text_outline(path: &str, text: &str) -> Vec<SymbolItem> {
+pub(crate) fn text_outline(path: &str, text: &str) -> Vec<SymbolItem> {
     let language = language_for_path(path).lsp;
-    oncode_workspace::outline::outline(text, language)
+    let mut items: Vec<SymbolItem> = oncode_workspace::outline::outline(text, language)
         .into_iter()
-        .map(|symbol| SymbolItem { name: symbol.name, kind: symbol.kind, container: None, path: path.to_string(), line: symbol.line, column: symbol.column, depth: symbol.depth })
-        .collect()
+        .map(|symbol| SymbolItem { name: symbol.name, kind: symbol.kind, container: None, path: path.to_string(), line: symbol.line, column: symbol.column, depth: symbol.depth, extent: SymbolExtent::at(symbol.line, symbol.column) })
+        .collect();
+    let last_line = text.matches('\n').count() as u32 + 1;
+    fill_text_extents(&mut items, last_line);
+    items
 }
 
 fn encode(line: u32, column: u32) -> String {
@@ -79,6 +140,12 @@ fn decode(value: &str) -> Option<Reveal> {
 /// Go to Symbol in Editor: lists the file's symbols; moving through the list shows each one in the
 /// editor, Enter goes there, and Escape returns to where the cursor was.
 pub(crate) fn goto_symbol_in_editor(view: Entity<FileView>, buffer: Entity<Buffer>, state: Entity<EditorState>, window: &mut Window, cx: &mut App) {
+    goto_symbol_in_editor_selecting(view, buffer, state, None, window, cx);
+}
+
+/// Go to Symbol in Editor with the symbol starting at `selected` (line, column) highlighted, e.g. after a
+/// click on it in the breadcrumbs.
+pub(crate) fn goto_symbol_in_editor_selecting(view: Entity<FileView>, buffer: Entity<Buffer>, state: Entity<EditorState>, selected: Option<(u32, u32)>, window: &mut Window, cx: &mut App) {
     let providers: Vec<DocumentSymbolProvider> = cx.try_global::<SymbolProviders>().map(|p| p.document.clone()).unwrap_or_default();
     window
         .spawn(cx, async move |cx| {
@@ -96,13 +163,13 @@ pub(crate) fn goto_symbol_in_editor(view: Entity<FileView>, buffer: Entity<Buffe
                     let path = buffer.read(cx).path().to_string();
                     text_outline(&path, &state.read(cx).text().to_string())
                 });
-                show_editor_symbols(view, state, items, approximate, window, cx);
+                show_editor_symbols(view, state, items, approximate, selected, window, cx);
             });
         })
         .detach();
 }
 
-fn show_editor_symbols(view: Entity<FileView>, state: Entity<EditorState>, items: Vec<SymbolItem>, approximate: bool, window: &mut Window, cx: &mut App) {
+fn show_editor_symbols(view: Entity<FileView>, state: Entity<EditorState>, items: Vec<SymbolItem>, approximate: bool, selected: Option<(u32, u32)>, window: &mut Window, cx: &mut App) {
     if items.is_empty() {
         overlay::toast_info("No symbols found in this file.", window, cx);
         return;
@@ -121,7 +188,9 @@ fn show_editor_symbols(view: Entity<FileView>, state: Entity<EditorState>, items
         })
         .collect();
     let preview = view.downgrade();
-    let options = QuickPickOptions::new("Go to symbol in editor", picks).on_highlight(move |item, window, cx| {
+    let mut options = QuickPickOptions::new("Go to symbol in editor", picks);
+    options.selected = selected.map(|(line, column)| encode(line, column));
+    let options = options.on_highlight(move |item, window, cx| {
         if let Some(reveal) = decode(&item.value) {
             let _ = preview.update(cx, |view, cx| view.preview_reveal(&reveal, window, cx));
         }
@@ -174,7 +243,7 @@ pub(crate) fn goto_symbol_in_workspace(workbench: &Entity<Workbench>, window: &m
                     let located = text_search.await.unwrap_or_default();
                     let items = located
                         .into_iter()
-                        .map(|s| SymbolItem { name: s.name, kind: s.kind, container: None, path: s.path, line: s.line, column: s.column, depth: 0 })
+                        .map(|s| SymbolItem { name: s.name, kind: s.kind, container: None, path: s.path, line: s.line, column: s.column, depth: 0, extent: SymbolExtent::at(s.line, s.column) })
                         .collect();
                     (items, true)
                 }

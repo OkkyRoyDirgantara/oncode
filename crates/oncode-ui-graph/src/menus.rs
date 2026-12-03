@@ -40,6 +40,10 @@ pub enum GitAction {
     CompareWithCurrent(String),
     ShowInGraph { oid: String, label: String },
     Copy { text: String, what: &'static str },
+    /// Open the commit's page on GitHub or GitLab.
+    OpenCommitOnRemote(String),
+    /// Copy a link to the commit's page on GitHub or GitLab.
+    CopyCommitLink(String),
     /// Start a bisect with this commit as the bad one; the good one is asked for.
     BisectStart { bad: String },
     /// Mark a commit (or, with `None`, the one being tested) during a bisect.
@@ -159,6 +163,8 @@ pub fn commit_menu(context: &CommitMenuContext) -> Vec<MenuEntry> {
         MenuEntry::Separator,
         MenuEntry::new("Copy Hash", GitAction::Copy { text: oid.clone(), what: "Hash" }),
         MenuEntry::new("Copy Subject", GitAction::Copy { text: commit.subject.clone(), what: "Subject" }),
+        MenuEntry::new("Copy Commit Link", GitAction::CopyCommitLink(oid.clone())),
+        MenuEntry::new("Open Commit on Remote", GitAction::OpenCommitOnRemote(oid.clone())),
     ]);
     entries
 }
@@ -278,9 +284,12 @@ mod tests {
                 "Start Bisect (This Commit Is Bad)…",
                 "Copy Hash",
                 "Copy Subject",
+                "Copy Commit Link",
+                "Open Commit on Remote",
             ]
         );
         assert!(labels(&menu).iter().all(|l| !is_disabled(&menu, l)), "nothing is disabled for an ancestor of HEAD");
+        assert_eq!(find(&menu, "Copy Commit Link").unwrap().0, &GitAction::CopyCommitLink(oid(3)));
         assert_eq!(find(&menu, "Checkout Branch feature").unwrap().0, &GitAction::CheckoutBranch("feature".into()));
         assert_eq!(find(&menu, "Cherry-pick").unwrap().0, &GitAction::CherryPick(vec![oid(3)]));
         assert_eq!(find(&menu, "Revert…").unwrap().0, &GitAction::Revert { oid: oid(3), subject: "Commit 3".into() });

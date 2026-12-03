@@ -11,7 +11,7 @@ use lsp_types::{
 use oncode_lsp::position::{offset_at, PositionEncoding};
 use oncode_lsp::uri::{path_to_lsp_uri, uri_to_path};
 use oncode_lsp::Feature;
-use oncode_ui::editor::{language_for_path, Buffer, SymbolItem};
+use oncode_ui::editor::{language_for_path, Buffer, SymbolExtent, SymbolItem};
 use oncode_ui::{spawn_core, Workbench};
 
 /// How a symbol kind is shown next to its name.
@@ -58,7 +58,8 @@ pub(crate) fn document_items(path: &str, text: &str, response: DocumentSymbolRes
             symbols.sort_by_key(|symbol| (symbol.location.range.start.line, symbol.location.range.start.character));
             for symbol in symbols {
                 let (line, column) = line_and_column(text, symbol.location.range.start, encoding);
-                items.push(SymbolItem { name: symbol.name, kind: kind_label(symbol.kind).into(), container: symbol.container_name, path: path.to_string(), line, column, depth: 0 });
+                let extent = SymbolExtent::new((line, column), line_and_column(text, symbol.location.range.end, encoding));
+                items.push(SymbolItem { name: symbol.name, kind: kind_label(symbol.kind).into(), container: symbol.container_name, path: path.to_string(), line, column, depth: 0, extent });
             }
         }
         DocumentSymbolResponse::Nested(symbols) => {
@@ -67,8 +68,10 @@ pub(crate) fn document_items(path: &str, text: &str, response: DocumentSymbolRes
                 symbols.sort_by_key(|symbol| (symbol.selection_range.start.line, symbol.selection_range.start.character));
                 for symbol in symbols {
                     let (line, column) = line_and_column(text, symbol.selection_range.start, encoding);
+                    // The whole symbol (`range`), for the breadcrumbs; the list goes to its name (`selection_range`).
+                    let extent = SymbolExtent::new(line_and_column(text, symbol.range.start, encoding), line_and_column(text, symbol.range.end, encoding));
                     let name = symbol.name.clone();
-                    items.push(SymbolItem { name: symbol.name, kind: kind_label(symbol.kind).into(), container: parent.map(String::from), path: path.to_string(), line, column, depth });
+                    items.push(SymbolItem { name: symbol.name, kind: kind_label(symbol.kind).into(), container: parent.map(String::from), path: path.to_string(), line, column, depth, extent });
                     if let Some(children) = symbol.children {
                         walk(children, Some(&name), depth + 1, path, text, encoding, items);
                     }
@@ -96,6 +99,7 @@ pub(crate) fn workspace_items(response: WorkspaceSymbolResponse) -> Vec<SymbolIt
                     line: start.line + 1,
                     column: start.character,
                     depth: 0,
+                    extent: SymbolExtent::at(start.line + 1, start.character),
                 }
             })
             .collect(),
@@ -106,7 +110,7 @@ pub(crate) fn workspace_items(response: WorkspaceSymbolResponse) -> Vec<SymbolIt
                     OneOf::Left(location) => (uri_to_path(location.uri.as_str()), location.range.start),
                     OneOf::Right(location) => (uri_to_path(location.uri.as_str()), Position::default()),
                 };
-                SymbolItem { name: symbol.name, kind: kind_label(symbol.kind).into(), container: symbol.container_name, path, line: start.line + 1, column: start.character, depth: 0 }
+                SymbolItem { name: symbol.name, kind: kind_label(symbol.kind).into(), container: symbol.container_name, path, line: start.line + 1, column: start.character, depth: 0, extent: SymbolExtent::at(start.line + 1, start.character) }
             })
             .collect(),
     }
@@ -171,6 +175,16 @@ mod tests {
     #[allow(deprecated)]
     fn symbol(name: &str, kind: SymbolKind, line: u32, character: u32, children: Option<Vec<DocumentSymbol>>) -> DocumentSymbol {
         DocumentSymbol { name: name.into(), detail: None, kind, tags: None, deprecated: None, range: range(line, character), selection_range: range(line, character), children }
+    }
+
+    #[test]
+    fn a_symbol_extends_over_its_whole_range_not_just_its_name() {
+        let text = "class A:\n    def run(self):\n        pass\n";
+        let mut class = symbol("A", SymbolKind::CLASS, 0, 6, None);
+        class.range = Range { start: Position { line: 0, character: 0 }, end: Position { line: 2, character: 12 } };
+        let items = document_items("/p/a.py", text, DocumentSymbolResponse::Nested(vec![class]), PositionEncoding::Utf16);
+        assert_eq!((items[0].line, items[0].column), (1, 6), "the list goes to the name");
+        assert_eq!(items[0].extent, SymbolExtent::new((1, 0), (3, 12)), "the breadcrumbs use the whole class");
     }
 
     #[test]

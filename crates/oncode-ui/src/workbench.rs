@@ -306,6 +306,9 @@ pub enum WorkbenchEvent {
     FileSaved(String),
 }
 
+/// Commands of other features in the menu of a file tab (label, command id), each given the file's path.
+const FILE_TAB_COMMANDS: &[(&str, &str)] = &[("Reveal in Explorer View", "explorer.revealInExplorer"), ("SFTP: Reveal in Remote Explorer", "sftp.revealInRemoteExplorer")];
+
 type FeatureFn = Rc<dyn Fn(&mut Workbench, &mut Window, &mut Context<Workbench>)>;
 
 #[derive(Default)]
@@ -1176,9 +1179,15 @@ impl Workbench {
                                 }
                             }),
                     )
-                    .context_menu(move |menu, _, _| {
+                    .context_menu(move |menu, window, cx| {
                         let (a, b, c) = (weak.clone(), weak.clone(), weak.clone());
                         let (id_a, id_b) = (menu_id.clone(), menu_id.clone());
+                        // A file tab also offers commands of other features, when they are registered here.
+                        let file = menu_id.strip_prefix("file:").map(String::from);
+                        let contributed: Vec<(&str, &'static str)> = match &file {
+                            Some(_) => FILE_TAB_COMMANDS.iter().filter(|(_, id)| crate::commands::get(id, window, cx).is_some()).copied().collect(),
+                            None => Vec::new(),
+                        };
                         menu.item(gpui_kit::component::menu::PopupMenuItem::new("Close").on_click(move |_, window, cx| {
                             let _ = a.update(cx, |this, cx| this.close_tabs(group, vec![id_a.clone()], false, window, cx).detach());
                         }))
@@ -1191,6 +1200,14 @@ impl Workbench {
                         .item(gpui_kit::component::menu::PopupMenuItem::new("Close All").on_click(move |_, window, cx| {
                             let _ = c.update(cx, |this, cx| this.close_all_tabs(false, window, cx).detach());
                         }))
+                        .when(!contributed.is_empty(), |menu| {
+                            let mut menu = menu.separator();
+                            for (label, id) in contributed {
+                                let path = file.clone().unwrap_or_default();
+                                menu = menu.item(gpui_kit::component::menu::PopupMenuItem::new(label.to_string()).on_click(move |_, window, cx| crate::execute(id, serde_json::json!([path.clone()]), window, cx)));
+                            }
+                            menu
+                        })
                     })
             }))
             // The empty space after the last tab: dropping a tab here puts it at the very end.

@@ -347,7 +347,7 @@ impl ForgeProvider for GitLabProvider {
                     "start_sha": refs.start_sha,
                     "head_sha": refs.head_sha,
                     "new_path": comment.path,
-                    "old_path": comment.path,
+                    "old_path": comment.orig_path.as_deref().unwrap_or(&comment.path),
                 });
                 let key = if comment.side == ReviewSide::Left { "old_line" } else { "new_line" };
                 position[key] = serde_json::json!(comment.line);

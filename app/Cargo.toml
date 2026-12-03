@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+repository.workspace = true
 description = "OnCode: a native code editor with a full Git client"
 
 # The binary is deliberately not named "oncode". The Intel D3D11 driver picks a shader cache file (in
@@ -30,6 +31,7 @@ oncode-ui-lsp = { path = "../crates/oncode-ui-lsp" }
 oncode-ui-forge = { path = "../crates/oncode-ui-forge" }
 oncode-ui-settings = { path = "../crates/oncode-ui-settings" }
 oncode-ui-markdown = { path = "../crates/oncode-ui-markdown" }
+oncode-ui-sftp = { path = "../crates/oncode-ui-sftp" }
 gpui-kit = "=0.10.0"
 tokio.workspace = true
 serde_json.workspace = true
@@ -55,6 +57,8 @@ product-name = "OnCode"
 identifier = "dev.oncode.editor"
 description = "A simple native code editor with a full Git client"
 category = "DeveloperTool"
+# Written to the .deb as `Homepage:`. `authors` (the .deb's `Maintainer:`) is left for the project owner.
+homepage = "https://github.com/OkkyRoyDirgantara/oncode"
 before-packaging-command = "cargo build --release -p oncode -p oncode-helper"
 binaries = [{ path = "oncode-app", main = true }, { path = "oncode-helper" }]
 icons = ["icons/32x32.png", "icons/64x64.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"]

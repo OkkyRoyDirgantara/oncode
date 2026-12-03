@@ -803,6 +803,8 @@ pub async fn bisect_reset(ctx: &Ctx, cx: &mut AsyncWindowContext) {
 pub fn run_action(ctx: &Ctx, action: GitAction, window: &mut Window, cx: &mut App) {
     match action {
         GitAction::Copy { text, what } => return copy_text(&text, what, window, cx),
+        GitAction::CopyCommitLink(oid) => return crate::remote_links::commit_link(&ctx.store, &ctx.root, &oid, crate::remote_links::LinkUse::Copy, window, cx),
+        GitAction::OpenCommitOnRemote(oid) => return crate::remote_links::commit_link(&ctx.store, &ctx.root, &oid, crate::remote_links::LinkUse::Open, window, cx),
         GitAction::ShowStash(name) => return crate::open_stash(&ctx.store, &ctx.root, &name, window, cx),
         GitAction::ShowInGraph { oid, label } => return crate::open_graph(&ctx.store, &ctx.root, Some(RevealTarget { oid, label, hunt: true }), window, cx),
         GitAction::InteractiveRebase { base } => return crate::rebase_dialog::open(ctx.clone(), base, window, cx),
@@ -849,7 +851,7 @@ pub fn run_action(ctx: &Ctx, action: GitAction, window: &mut Window, cx: &mut Ap
             GitAction::BisectStart { bad } => bisect_start(&ctx, bad, cx).await,
             GitAction::BisectMark { mark, oid } => bisect_mark(&ctx, mark, oid, cx).await,
             GitAction::BisectReset => bisect_reset(&ctx, cx).await,
-            GitAction::Copy { .. } | GitAction::ShowStash(_) | GitAction::ShowInGraph { .. } | GitAction::InteractiveRebase { .. } | GitAction::CompareWithHead(_) | GitAction::CompareWithCurrent(_) => {}
+            GitAction::Copy { .. } | GitAction::CopyCommitLink(_) | GitAction::OpenCommitOnRemote(_) | GitAction::ShowStash(_) | GitAction::ShowInGraph { .. } | GitAction::InteractiveRebase { .. } | GitAction::CompareWithHead(_) | GitAction::CompareWithCurrent(_) => {}
         })
         .detach();
 }

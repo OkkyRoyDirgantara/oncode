@@ -773,6 +773,14 @@ async fn review_on_gitlab_uses_discussions_notes_and_approve() {
         .expect(1)
         .mount(&server)
         .await;
+    // A comment on the old side of a renamed file is placed by its old path.
+    Mock::given(method("POST"))
+        .and(path(format!("{PROJECT}/merge_requests/4/discussions")))
+        .and(body_json(json!({ "body": "gone", "position": { "position_type": "text", "base_sha": "b", "start_sha": "s", "head_sha": "h", "new_path": "b.rs", "old_path": "old.rs", "old_line": 2 } })))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "id": "d5" })))
+        .expect(1)
+        .mount(&server)
+        .await;
     Mock::given(method("POST")).and(path(format!("{PROJECT}/merge_requests/4/notes"))).and(body_json(json!({ "body": "LGTM" }))).respond_with(ResponseTemplate::new(201).set_body_json(json!({ "id": 9 }))).expect(1).mount(&server).await;
     Mock::given(method("POST")).and(path(format!("{PROJECT}/merge_requests/4/approve"))).respond_with(ResponseTemplate::new(201).set_body_json(json!({}))).expect(1).mount(&server).await;
 
@@ -783,7 +791,10 @@ async fn review_on_gitlab_uses_discussions_notes_and_approve() {
     let input = ReviewInput {
         event: ReviewEvent::Approve,
         body: "LGTM".into(),
-        comments: vec![NewReviewComment { path: "a.rs".into(), line: 5, side: ReviewSide::Right, body: "nit".into() }],
+        comments: vec![
+            NewReviewComment { path: "a.rs".into(), line: 5, side: ReviewSide::Right, body: "nit".into(), orig_path: None },
+            NewReviewComment { path: "b.rs".into(), line: 2, side: ReviewSide::Left, body: "gone".into(), orig_path: Some("old.rs".into()) },
+        ],
         commit_id: "h".into(),
     };
     client.submit_review(&proyek(), 4, &input).await.expect("review");

@@ -185,12 +185,21 @@ mod tests {
                 done.store(true, Ordering::Release);
             })
         };
-        // The emulator processes what has been delivered, in steps.
+        // The emulator processes what has been delivered, in steps. Until the reader is done it drains
+        // only while reading is paused: draining all the time could keep the queue below the high
+        // watermark when the threads are scheduled unevenly, and then nothing would be tested.
         let mut delivered = 0usize;
         loop {
             let finished = done.load(Ordering::Acquire);
             let available = 20_000 * 97 - delivered;
-            let step = if finished { available } else { available.min(flow.pending()).min(300) };
+            let step = if finished {
+                available
+            } else if flow.is_paused() {
+                available.min(flow.pending()).min(300)
+            } else {
+                std::thread::yield_now();
+                continue;
+            };
             flow.processed(step, apply(&backend));
             delivered += step;
             if finished && delivered == 20_000 * 97 {

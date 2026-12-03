@@ -314,3 +314,125 @@ async fn merge_request_tab_merges_and_reviews(cx: &mut TestAppContext) {
     let note = wait_for_request(&server, "POST", &format!("{PROJECT}/merge_requests/12/notes"), &window, cx).await;
     assert_eq!(note["body"], "Looks fine");
 }
+
+/// Serves a bare repository's files, which is all git's "dumb" HTTP protocol needs (after `update-server-info`).
+struct DumbGit(std::path::PathBuf);
+
+impl wiremock::Respond for DumbGit {
+    fn respond(&self, request: &wiremock::Request) -> ResponseTemplate {
+        let relative = request.url.path().trim_start_matches("/team/project.git/");
+        match std::fs::read(self.0.join(relative)) {
+            Ok(bytes) if !relative.contains("..") => ResponseTemplate::new(200).set_body_raw(bytes, "application/octet-stream"),
+            _ => ResponseTemplate::new(404),
+        }
+    }
+}
+
+/// The MR tab lists the MR's commits (from the fetched head, oldest first) and opens a commit's files; the
+/// diff of a changed file shows the review conversation under its line, and "+" on a line adds a comment
+/// to the review being written.
+#[gpui_kit::test]
+async fn merge_request_tab_lists_commits_and_shows_comments_inside_the_diff(cx: &mut TestAppContext) {
+    use gpui_kit::component::diff::{DiffLineRange, DiffSide};
+    use oncode_ui_diff::DiffView;
+
+    let app = TestApp::new(cx);
+    cx.update(oncode_ui_forge::init);
+    cx.update(oncode_ui_diff::init);
+    let server = app.runtime.block_on(gitlab());
+    let base = server.uri();
+
+    // The repository and its "remote": the MR head is `refs/merge-requests/12/head` there.
+    let project = app.git_project(&[("README.md", "# Project\n")]);
+    let bare = app.project(&[]).join("origin.git");
+    git(&project, &["init", "--bare", "-q", &bare.to_string_lossy()]);
+    git(&project, &["switch", "-q", "-c", "feature-12"]);
+    std::fs::write(project.join("a.rs"), "one\ntwo\nthree\nfour\n").unwrap();
+    git(&project, &["add", "-A"]);
+    git(&project, &["commit", "-q", "-m", "Add a.rs"]);
+    std::fs::write(project.join("a.rs"), "one\nTWO\nthree\nfour\nfive\n").unwrap();
+    git(&project, &["commit", "-q", "-am", "Change a.rs"]);
+    let head = git(&project, &["rev-parse", "HEAD"]).trim().to_string();
+    git(&project, &["push", "-q", &bare.to_string_lossy(), "feature-12:refs/merge-requests/12/head", "main:main"]);
+    git(&project, &["switch", "-q", "main"]);
+    git(&project, &["branch", "-q", "-D", "feature-12"]);
+    git(&bare, &["update-server-info"]);
+    git(&project, &["remote", "add", "origin", &format!("{base}/team/project.git")]);
+    // The mock server also serves the bare repository over git's "dumb" HTTP protocol (plain files).
+    let served = bare.clone();
+    app.runtime.block_on(Mock::given(method("GET")).and(wiremock::matchers::path_regex(r"^/team/project\.git/")).respond_with(DumbGit(served)).mount(&server));
+
+    let mut detail = mr(12, "Fix login", &base);
+    detail["sha"] = json!(head);
+    app.runtime.block_on(async {
+        Mock::given(method("GET")).and(path(format!("{PROJECT}/merge_requests/12"))).respond_with(ResponseTemplate::new(200).set_body_json(detail)).with_priority(1).mount(&server).await;
+        Mock::given(method("GET"))
+            .and(path(format!("{PROJECT}/merge_requests/12/discussions")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([{ "id": "d1", "notes": [{ "id": 1, "body": "Why uppercase?", "author": { "username": "ana" }, "system": false, "position": { "new_path": "a.rs", "new_line": 2 } }] }])))
+            .mount(&server)
+            .await;
+    });
+    let core = app.core.clone();
+    app.runtime.block_on(forge_api::forge_login_token(&core, ForgeKind::GitLab, Some(base.clone()), "glpat-test".into())).expect("login token");
+    let window = app.open(Some(&project), cx).await;
+    let workbench = window.workbench(cx);
+    window.wait_until(cx, "sidebar PR", |_, cx| oncode_ui_forge::pull_requests(workbench.read(cx)).is_some()).await;
+    let list = cx.update(|cx| oncode_ui_forge::pull_requests(workbench.read(cx)).unwrap());
+    window.wait_until(cx, "MR list loaded", |_, cx| list.read(cx).items().len() == 2).await;
+    cx.update(|cx| workbench.update(cx, |w, cx| w.show_sidebar("pullRequests", cx)));
+    window.update(cx, |window, cx| {
+        window.render_frame(cx);
+        window.click("forge-pr-12", cx);
+    });
+    cx.run_until_parked();
+    let tab = cx.update(|cx| workbench.read(cx).active_content().and_then(|c| c.as_any().downcast_ref::<ViewTab<PullRequestTab>>().map(|t| t.0.clone())).expect("active MR tab"));
+    window.wait_until(cx, "commits and comments loaded", |_, cx| tab.read(cx).commits().is_some_and(|c| c.len() == 2) && tab.read(cx).review_comments().len() == 1).await;
+    let subjects: Vec<String> = cx.update(|cx| tab.read(cx).commits().unwrap().iter().map(|c| c.subject.clone()).collect());
+    assert_eq!(subjects, ["Add a.rs", "Change a.rs"]);
+
+    // A commit shows its files; a file opens that commit's diff.
+    click_when_ready(&window, cx, "forge-pr-commit-1").await;
+    click_when_ready(&window, cx, "forge-pr-commit-file-1-0").await;
+    let active_diff = |cx: &gpui_kit::App| workbench.read(cx).active_content().and_then(|c| c.as_any().downcast_ref::<ViewTab<DiffView>>().map(|t| t.0.clone()));
+    window.wait_until(cx, "commit diff", |_, cx| active_diff(cx).is_some_and(|d| d.read(cx).is_loaded() && matches!(d.read(cx).params().source, oncode_git::DiffSource::Commit { .. }))).await;
+
+    // The changed file's diff (merge base → head) shows the conversation under line 2.
+    let pr_tab = cx.update(|cx| workbench.read(cx).model().all_tabs().find(|t| t.kind == "pullRequest").map(|t| t.id.clone()).expect("MR tab"));
+    let group = cx.update(|cx| workbench.read(cx).model().find_tab(&pr_tab).unwrap());
+    window.update(cx, |window, cx| workbench.update(cx, |w, cx| w.activate_tab(group, &pr_tab, window, cx)));
+    cx.run_until_parked();
+    window.update(cx, |window, cx| {
+        window.render_frame(cx);
+        window.click(("forge-pr-file", 0usize), cx);
+    });
+    cx.run_until_parked();
+    window.wait_until(cx, "MR diff", |_, cx| active_diff(cx).is_some_and(|d| d.read(cx).is_loaded() && matches!(d.read(cx).params().source, oncode_git::DiffSource::Range { .. }))).await;
+    let diff = cx.update(|cx| active_diff(cx).unwrap());
+    for id in ["forge-diff-reply-0", "diff-marker-0"] {
+        let shown = window.update(cx, |window, cx| {
+            window.render_frame(cx);
+            window.try_find(id).is_some()
+        });
+        assert!(shown, "{id} is shown in the diff");
+    }
+
+    // "+" at the end of the selected line adds a pending comment on that line.
+    cx.update(|cx| {
+        let state = diff.read(cx).state().clone();
+        state.update(cx, |state, cx| state.set_selected_lines(Some(DiffLineRange::new(oncode_ui_diff::diff_tab::PATCH_PATH, DiffSide::Modified, 5, 5)), cx));
+    });
+    window.update(cx, |window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::ElementId::NamedInteger("add-annotation".into(), 4), cx);
+    });
+    cx.run_until_parked();
+    answer(&window, cx, "Needs a test").await;
+    window.wait_until(cx, "pending comment", |_, cx| tab.read(cx).pending_comments().len() == 1).await;
+    let pending = cx.update(|cx| tab.read(cx).pending_comments()[0].clone());
+    assert_eq!((pending.path.as_str(), pending.line, pending.side, pending.body.as_str()), ("a.rs", 5, oncode_forge::ReviewSide::Right, "Needs a test"));
+    let shown = window.update(cx, |window, cx| {
+        window.render_frame(cx);
+        window.try_find("forge-diff-pending-remove-0").is_some()
+    });
+    assert!(shown, "the pending comment is drawn in the diff");
+}

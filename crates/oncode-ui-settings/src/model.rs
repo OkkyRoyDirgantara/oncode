@@ -289,7 +289,7 @@ fn validate_custom_model(text: &str) -> Option<&'static str> {
     None
 }
 
-pub static FIELDS: [Field; 34] = [
+pub static FIELDS: [Field; 37] = [
     Field {
         id: "editor.fontFamily",
         section: SectionId::Editor,
@@ -377,6 +377,14 @@ pub static FIELDS: [Field; 34] = [
         kind: FieldKind::Checkbox(CheckboxSpec { get: |s| s.editor.format_on_save, set: |s, value| s.editor.format_on_save = value }),
     },
     Field {
+        id: "editor.breadcrumbs",
+        section: SectionId::Editor,
+        label: "Breadcrumbs",
+        description: "Show a row above the editor with the file's path and the symbols (class, function) that contain the cursor.",
+        keywords: "breadcrumb path symbol outline navigation",
+        kind: FieldKind::Checkbox(CheckboxSpec { get: |s| s.editor.breadcrumbs, set: |s, value| s.editor.breadcrumbs = value }),
+    },
+    Field {
         id: "files.autoSave",
         section: SectionId::Files,
         label: "Auto save",
@@ -426,6 +434,28 @@ pub static FIELDS: [Field; 34] = [
                     _ => return,
                 }
             },
+        }),
+    },
+    Field {
+        id: "workbench.checkForUpdates",
+        section: SectionId::Files,
+        label: "Check for updates",
+        description: "Shortly after OnCode starts, at most once a day, ask GitHub whether a newer release exists and offer to download it. Help → Check for Updates works either way.",
+        keywords: "update new version release download notify",
+        kind: FieldKind::Checkbox(CheckboxSpec { get: |s| s.workbench.check_for_updates, set: |s, value| s.workbench.check_for_updates = value }),
+    },
+    Field {
+        id: "sftp.sshPath",
+        section: SectionId::Files,
+        label: "SFTP: ssh program",
+        description: "The ssh program SFTP connects with (a folder's uploads are set up in its .oncode/sftp.json). Leave empty to use ssh from PATH.",
+        keywords: "sftp ssh deploy upload server",
+        kind: FieldKind::Text(TextSpec {
+            placeholder: "ssh",
+            monospace: true,
+            get: |s| s.sftp.ssh_path.clone().unwrap_or_default(),
+            validate: validate_path,
+            set: |s, text| s.sftp.ssh_path = nullable(text),
         }),
     },
     Field {
@@ -1007,9 +1037,12 @@ mod tests {
                 "editor.lineNumbers",
                 "editor.inlineBlame",
                 "editor.formatOnSave",
+                "editor.breadcrumbs",
                 "files.autoSave",
                 "files.hotExit",
                 "workbench.restoreFolders",
+                "workbench.checkForUpdates",
+                "sftp.sshPath",
                 "workbench.theme",
                 "workbench.startupView",
                 "workbench.sidebarPosition",

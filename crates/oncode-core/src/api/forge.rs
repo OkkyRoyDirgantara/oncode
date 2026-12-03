@@ -233,6 +233,19 @@ pub struct ForgeContext {
     pub web_url: String,
 }
 
+/// The forge of a remote's host: from a logged-in account for that host, else from well-known names.
+fn forge_kind(repo: &RepoRef, account: Option<&Account>) -> Option<ForgeKind> {
+    account.map(|a| a.kind).or_else(|| {
+        if repo.host == "github.com" {
+            Some(ForgeKind::GitHub)
+        } else if repo.host.contains("gitlab") {
+            Some(ForgeKind::GitLab)
+        } else {
+            None
+        }
+    })
+}
+
 pub async fn forge_context(core: &Shared, root: String) -> AppResult<Option<ForgeContext>> {
     let remotes = core.repo(&root)?.remotes().await?;
     let accounts = core.store.accounts();
@@ -240,19 +253,79 @@ pub async fn forge_context(core: &Shared, root: String) -> AppResult<Option<Forg
     for remote in ordered {
         let Some(repo) = parse_remote_url(&remote.fetch_url) else { continue };
         let account = accounts.iter().find(|a| hostname(&a.host) == repo.host).cloned();
-        let kind = account.as_ref().map(|a| a.kind).or_else(|| {
-            if repo.host == "github.com" {
-                Some(ForgeKind::GitHub)
-            } else if repo.host.contains("gitlab") {
-                Some(ForgeKind::GitLab)
-            } else {
-                None
-            }
-        });
+        let kind = forge_kind(&repo, account.as_ref());
         let web_url = format!("https://{}/{}/{}", repo.host, repo.owner, repo.name);
         return Ok(Some(ForgeContext { remote: remote.name.clone(), repo, kind, account, web_url }));
     }
     Ok(None)
+}
+
+/// What a web link points at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WebLinkTarget {
+    /// A file (repository-relative path) at the current commit, optionally with lines of that commit.
+    File { path: String, lines: Option<(u32, u32)> },
+    /// A commit.
+    Commit { sha: String },
+}
+
+/// A link to a file or commit on the forge's website.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebLink {
+    pub url: String,
+    /// The remote the link was made for.
+    pub remote: String,
+    /// `false` when the commit is not on that remote yet (as of the last fetch): the link will not work
+    /// until it is pushed.
+    pub pushed: bool,
+}
+
+/// A permanent link (a commit sha, not a branch) to `target` on GitHub or GitLab. The remote is the one
+/// the current branch tracks, else `origin`, else the first remote on a known forge.
+pub async fn forge_web_link(core: &Shared, root: String, target: WebLinkTarget) -> AppResult<WebLink> {
+    use oncode_forge::web_links::{web_link, LinkTarget};
+    let repo_handle = core.repo(&root)?;
+    let remotes = repo_handle.remotes().await?;
+    if remotes.is_empty() {
+        return Err(AppError::new("noRemote", "This repository has no remote."));
+    }
+    let upstream = repo_handle.upstream_name().await.ok().flatten();
+    // Remote names may contain `/`, so the longest name that prefixes the upstream wins.
+    let upstream_remote = upstream.as_deref().and_then(|upstream| {
+        remotes.iter().filter(|r| upstream.starts_with(&format!("{}/", r.name))).max_by_key(|r| r.name.len()).map(|r| r.name.clone())
+    });
+    let rank = |name: &str| if Some(name) == upstream_remote.as_deref() { 0 } else if name == "origin" { 1 } else { 2 };
+    let mut ordered: Vec<_> = remotes.iter().collect();
+    ordered.sort_by_key(|r| rank(&r.name));
+
+    let accounts = core.store.accounts();
+    let mut unsupported = None;
+    for remote in ordered {
+        let Some(repo) = parse_remote_url(&remote.fetch_url) else { continue };
+        let account = accounts.iter().find(|a| hostname(&a.host) == repo.host);
+        let Some(kind) = forge_kind(&repo, account) else {
+            unsupported.get_or_insert(repo.host.clone());
+            continue;
+        };
+        let web = match account {
+            Some(account) => ForgeHost::new(kind, &account.host).web_base().to_string(),
+            None => format!("https://{}", repo.host),
+        };
+        let sha = match &target {
+            WebLinkTarget::Commit { sha } => sha.clone(),
+            WebLinkTarget::File { .. } => repo_handle.rev_parse("HEAD").await?,
+        };
+        let url = match &target {
+            WebLinkTarget::Commit { .. } => web_link(kind, &web, &repo, LinkTarget::Commit { sha: &sha }),
+            WebLinkTarget::File { path, lines } => web_link(kind, &web, &repo, LinkTarget::File { rev: &sha, path, lines: *lines }),
+        };
+        let pushed = repo_handle.is_on_remote(&sha, &remote.name).await.unwrap_or(false);
+        return Ok(WebLink { url, remote: remote.name.clone(), pushed });
+    }
+    Err(match unsupported {
+        Some(host) => AppError::new("unsupportedForge", format!("Only GitHub and GitLab remotes are supported ({host} is neither).")),
+        None => AppError::new("noRemote", "No remote of this repository is on GitHub or GitLab."),
+    })
 }
 
 pub async fn forge_repos(core: &Shared, account_id: String, query: String, page: u32) -> AppResult<Page<RemoteRepo>> {
@@ -317,8 +390,15 @@ pub struct PrFiles {
     pub base: String,
     /// The hidden ref holding the PR/MR head (`refs/oncode/pr/<n>`).
     pub head: String,
+    /// The commit that ref pointed at when the changes were fetched; a review is only sent against it.
+    pub head_oid: String,
     pub files: Vec<oncode_git::CommitFile>,
+    /// The PR/MR's commits, oldest first, at most [`PR_COMMITS_SHOWN`].
+    pub commits: Vec<oncode_git::Commit>,
 }
+
+/// The most commits of a PR/MR listed (GitHub's API lists no more either).
+pub const PR_COMMITS_SHOWN: u32 = 250;
 
 /// The hidden ref a PR/MR head is fetched into for showing its changes; the Graph leaves `refs/oncode/*` out.
 pub fn pr_head_ref(number: u32) -> String {
@@ -335,7 +415,11 @@ pub async fn forge_pr_files(core: &Shared, root: String, kind: ForgeKind, remote
     repo.fetch_refspec(&remote, &format!("+refs/heads/{target}:refs/remotes/{tracking}"), None, None).await?;
     let base = repo.merge_base(&tracking, &head).await?.ok_or_else(|| AppError::invalid(format!("The changes have no history in common with {tracking}")))?;
     let files = repo.diff_files(&base, &head).await?;
-    Ok(PrFiles { base, head, files })
+    let head_oid = repo.rev_parse(&head).await?;
+    let query = oncode_git::LogQuery { revs: vec![format!("{base}..{head_oid}")], ..Default::default() };
+    let mut commits = repo.log(&query, PR_COMMITS_SHOWN).await?;
+    commits.reverse();
+    Ok(PrFiles { base, head, head_oid, files, commits })
 }
 
 /// Fetches the PR/MR ref into the local branch `pr/<number>` and then switches to it. Returns the branch name.
@@ -426,6 +510,8 @@ mod tests {
         std::fs::write(origin.join("feature.txt"), "f\n").unwrap();
         git(&origin, &["add", "-A"]);
         git(&origin, &["commit", "-q", "-m", "Feature"]);
+        std::fs::write(origin.join("feature.txt"), "f2\n").unwrap();
+        git(&origin, &["commit", "-q", "-am", "Feature again"]);
         git(&origin, &["update-ref", "refs/pull/3/head", "feature"]);
         git(&origin, &["switch", "-q", "main"]);
         std::fs::write(origin.join("main.txt"), "m\n").unwrap();
@@ -437,8 +523,52 @@ mod tests {
         let root = git_open(&t.core, "w1", local.to_string_lossy().into_owned()).await.unwrap();
         let files = forge_pr_files(&t.core, root, ForgeKind::GitHub, "origin".into(), 3, "main".into()).await.unwrap();
         assert_eq!(files.head, "refs/oncode/pr/3");
+        assert_eq!(files.head_oid, git(&origin, &["rev-parse", "feature"]).trim());
         assert_eq!(files.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["feature.txt"]);
+        assert_eq!(files.commits.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), ["Feature", "Feature again"], "only the PR's own commits, oldest first");
         assert!(!git(&local, &["branch", "--list"]).contains("pr/"), "no branch was created");
+    }
+
+    /// Permalinks use the commit, the remote the branch tracks, and that remote's forge.
+    #[tokio::test]
+    async fn web_links_use_the_tracked_remote_and_say_whether_the_commit_is_pushed() {
+        let t = TestCore::new();
+        let local = t.trusted_repo("local");
+        git(&local, &["remote", "add", "origin", "https://github.com/acme/app.git"]);
+        git(&local, &["remote", "add", "team/gl", "git@gitlab.com:group/sub/app.git"]);
+        let head = git(&local, &["rev-parse", "HEAD"]).trim().to_string();
+        git(&local, &["update-ref", "refs/remotes/origin/main", &head]);
+        let root = git_open(&t.core, "w1", local.to_string_lossy().into_owned()).await.unwrap();
+
+        let file = WebLinkTarget::File { path: "docs/read me.md".into(), lines: Some((2, 4)) };
+        let link = forge_web_link(&t.core, root.clone(), file.clone()).await.unwrap();
+        assert_eq!(link, WebLink { url: format!("https://github.com/acme/app/blob/{head}/docs/read%20me.md#L2-L4"), remote: "origin".into(), pushed: true });
+
+        // A new commit that is not on origin yet: the link is still made, and says so.
+        std::fs::write(local.join("b.txt"), "b\n").unwrap();
+        git(&local, &["add", "-A"]);
+        git(&local, &["commit", "-q", "-m", "Local"]);
+        let local_head = git(&local, &["rev-parse", "HEAD"]).trim().to_string();
+        let link = forge_web_link(&t.core, root.clone(), WebLinkTarget::Commit { sha: local_head.clone() }).await.unwrap();
+        assert_eq!((link.url.as_str(), link.pushed), (format!("https://github.com/acme/app/commit/{local_head}").as_str(), false));
+
+        // The branch tracks the GitLab remote (whose name has a slash): that remote is used.
+        git(&local, &["update-ref", "refs/remotes/team/gl/main", &local_head]);
+        git(&local, &["branch", "-q", "--set-upstream-to=team/gl/main"]);
+        let link = forge_web_link(&t.core, root.clone(), file).await.unwrap();
+        assert_eq!(link, WebLink { url: format!("https://gitlab.com/group/sub/app/-/blob/{local_head}/docs/read%20me.md#L2-4"), remote: "team/gl".into(), pushed: true });
+    }
+
+    #[tokio::test]
+    async fn web_links_need_a_github_or_gitlab_remote() {
+        let t = TestCore::new();
+        let local = t.trusted_repo("local");
+        let root = git_open(&t.core, "w1", local.to_string_lossy().into_owned()).await.unwrap();
+        let target = WebLinkTarget::Commit { sha: "abc1234".into() };
+        assert_eq!(forge_web_link(&t.core, root.clone(), target.clone()).await.unwrap_err().code, "noRemote");
+        git(&local, &["remote", "add", "origin", "https://gitea.example.com/acme/app.git"]);
+        let error = forge_web_link(&t.core, root, target).await.unwrap_err();
+        assert_eq!((error.code.as_str(), error.message.as_str()), ("unsupportedForge", "Only GitHub and GitLab remotes are supported (gitea.example.com is neither)."));
     }
 
     #[tokio::test]

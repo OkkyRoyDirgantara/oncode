@@ -18,6 +18,12 @@ struct Persisted {
     accounts: Vec<Account>,
     /// Sessions per project root, as opaque JSON owned by the frontend.
     sessions: BTreeMap<String, String>,
+    /// When GitHub was last asked for a newer release (seconds since the Unix epoch).
+    last_update_check: Option<f64>,
+    /// A release the user chose not to be told about again (e.g. `0.4.0`).
+    skipped_version: Option<String>,
+    /// SFTP destinations (`user@host:/path`) each folder may upload to, as the user allowed.
+    sftp_destinations: BTreeMap<String, Vec<String>>,
 }
 
 pub struct Store {
@@ -63,6 +69,36 @@ impl Store {
 
     pub fn remove_recent(&self, root: &str) {
         self.update(|d| d.recent.retain(|r| r != root));
+    }
+
+    pub fn last_update_check(&self) -> Option<f64> {
+        self.data.lock().unwrap().last_update_check
+    }
+
+    pub fn set_last_update_check(&self, when: f64) {
+        self.update(|d| d.last_update_check = Some(when));
+    }
+
+    pub fn skipped_version(&self) -> Option<String> {
+        self.data.lock().unwrap().skipped_version.clone()
+    }
+
+    pub fn set_skipped_version(&self, version: &str) {
+        self.update(|d| d.skipped_version = Some(version.to_string()));
+    }
+
+    /// Whether files of folder `root` may be uploaded to `destination`.
+    pub fn sftp_destination_allowed(&self, root: &str, destination: &str) -> bool {
+        self.data.lock().unwrap().sftp_destinations.get(root).is_some_and(|allowed| allowed.iter().any(|d| d == destination))
+    }
+
+    pub fn allow_sftp_destination(&self, root: &str, destination: &str) {
+        self.update(|d| {
+            let allowed = d.sftp_destinations.entry(root.to_string()).or_default();
+            if !allowed.iter().any(|existing| existing == destination) {
+                allowed.push(destination.to_string());
+            }
+        });
     }
 
     /// A folder is trusted if it or one of its parents is in the list.

@@ -58,11 +58,21 @@ impl Utf8Stream {
 
 /// Runs a shell in this window's project folder. `on_event` is called from the PTY reader thread.
 pub async fn term_spawn(core: &Shared, window: &str, cols: u16, rows: u16, on_event: Callback<TermEvent>) -> AppResult<u32> {
+    term_spawn_program(core, window, cols, rows, None, on_event).await
+}
+
+/// Like [`term_spawn`], but runs `program` with its arguments instead of the shell (e.g. `ssh` for
+/// "Open SSH in Terminal").
+pub async fn term_spawn_program(core: &Shared, window: &str, cols: u16, rows: u16, program: Option<(String, Vec<String>)>, on_event: Callback<TermEvent>) -> AppResult<u32> {
     let root = core.workspace_root(window)?;
     let settings = core.effective_settings(window);
+    let (shell, args) = match program {
+        Some((program, args)) => (Some(program), args),
+        None => (settings.terminal.shell.filter(|s| !s.trim().is_empty()), Vec::new()),
+    };
     let options = SpawnOptions {
-        shell: settings.terminal.shell.filter(|s| !s.trim().is_empty()),
-        args: Vec::new(),
+        shell,
+        args,
         cwd: root.to_string_lossy().into_owned(),
         cols: cols.max(2),
         rows: rows.max(1),

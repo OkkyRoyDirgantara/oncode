@@ -1,0 +1,27 @@
+[package]
+name = "oncode-sftp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "SFTP for OnCode: sessions over the system ssh, file transfers, sync plans, and the sftp.json configuration"
+
+[dependencies]
+# The SFTP protocol over any byte stream (here the stdin/stdout of the system `ssh`).
+russh-sftp = "4"
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+globset = "0.4"
+ignore = "0.4"
+tempfile = { workspace = true, optional = true }
+
+[features]
+# The private sshd for tests (`testing::TestSshd`), also used by the UI crate's view tests.
+test-support = ["dep:tempfile"]
+
+[dev-dependencies]
+tempfile.workspace = true
+oncode-sftp = { path = ".", features = ["test-support"] }

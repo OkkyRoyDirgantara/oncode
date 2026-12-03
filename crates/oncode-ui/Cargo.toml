@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+repository.workspace = true
 description = "OnCode native UI framework: window, tabs, panels, commands, keybindings, and the editor buffer"
 
 [dependencies]
@@ -43,6 +44,8 @@ oncode-forge = { path = "../oncode-forge", optional = true }
 
 [dev-dependencies]
 oncode-ui = { path = ".", features = ["test-support"] }
+# Mock GitHub for the update check.
+wiremock = "0.6"
 
 [features]
 # View test helpers (`oncode_ui::testing`) for this crate and the feature crates.

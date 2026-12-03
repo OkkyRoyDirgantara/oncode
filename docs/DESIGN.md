@@ -53,7 +53,7 @@ This design replaces the entire view layer with a native, GPU-drawn UI. The laye
 
 ### 1.3 Non-goals
 
-Unchanged from v0.2: no extension marketplace, debugger, remote development, notebooks, settings sync, AI features, or multi-root workspaces.
+Unchanged from v0.2: no extension marketplace, debugger, remote development, notebooks, settings sync, AI features, or multi-root workspaces. Uploading and syncing a local folder over SFTP ([roadmap §9](ROADMAP.md#9-phase-6-sftp-sync-and-deploy)) is file transfer, not remote development: files are still edited, searched, and run through Git and language servers locally.
 
 ### 1.4 Decisions already made
 
@@ -117,7 +117,7 @@ The v0.2 end-to-end tests (34 scenarios in `e2e/`) become the **parity checklist
 - Bisect, `git log -L`, dedicated LFS support, `.editorconfig`. (Image and Markdown previews were listed here at first; both exist now: the `oncode-ui-markdown` extension, and image files in the editor, see [4.6](#46-file-buffers).)
 - Splitting the editor in more than one direction at once.
 
-Most of these were added after v0.2, following the [roadmap](ROADMAP.md): hot exit, dragging a branch onto a branch, hash search, date filters, review comments, merging pull requests, bisect, `git log -L`, LFS content in diffs, and `.editorconfig`. Automatic updates and code signing still need the project owner's keys ([roadmap §9](ROADMAP.md#9-not-planned-or-needs-the-project-owner)).
+Most of these were added after v0.2, following the [roadmap for v0.3](archive/ROADMAP-v0.3.md): hot exit, dragging a branch onto a branch, hash search, date filters, review comments, merging pull requests, bisect, `git log -L`, LFS content in diffs, and `.editorconfig`. Installing updates automatically and code signing still need the project owner's keys ([roadmap §11](ROADMAP.md#11-not-planned-or-needs-the-project-owner)); since v0.4 the app tells when a new version is released ([roadmap §4](ROADMAP.md#4-phase-1-new-version-notification)).
 
 ---
 
@@ -699,12 +699,12 @@ All feature crates are wired into the app (`app/src/main.rs`) and have headless 
 
 | Item | Notes |
 |---|---|
-| Blame | Inline blame and the status bar show the cursor line; Toggle Blame shows a column beside the editor instead of a gutter annotation, since the editor component has no per-line annotations ([roadmap §6.4](ROADMAP.md#64-blame-column)). |
+| Blame | Inline blame and the status bar show the cursor line; Toggle Blame shows a column beside the editor instead of a gutter annotation, since the editor component has no per-line annotations ([roadmap §6.4](archive/ROADMAP-v0.3.md#64-blame-column)). |
 | Diagnostics underlines | Drawn only on files that have a syntax highlighter (a rule of the editor component); the Problems panel and status bar still contain everything. |
-| Signature help | Drawn by OnCode itself above the cursor, since the editor component has no hook for it ([roadmap §4.5](ROADMAP.md#45-signature-help)). |
-| Terminal | IME, mouse reporting (clicks, drags, motion, focus), and an inline find bar were added after v0.2 ([roadmap §8](ROADMAP.md#8-phase-5-terminal)). |
-| Interactive rebase | Rows are dragged to a new place, or moved with the up/down buttons ([roadmap §6.6](ROADMAP.md#66-drag-to-reorder-in-interactive-rebase)). |
-| Pull request details | The changed files (opening their diff), merge, and review comments are in the PR tab ([roadmap §7](ROADMAP.md#7-phase-4-pull-requests)); the commit list of v0.2 is still only a count. Review comments are listed in the tab, not inside the diff. |
+| Signature help | Drawn by OnCode itself above the cursor, since the editor component has no hook for it ([roadmap §4.5](archive/ROADMAP-v0.3.md#45-signature-help)). |
+| Terminal | IME, mouse reporting (clicks, drags, motion, focus), and an inline find bar were added after v0.2 ([roadmap §8](archive/ROADMAP-v0.3.md#8-phase-5-terminal)). |
+| Interactive rebase | Rows are dragged to a new place, or moved with the up/down buttons ([roadmap §6.6](archive/ROADMAP-v0.3.md#66-drag-to-reorder-in-interactive-rebase)). |
+| Pull request details | The changed files (opening their diff), merge, and review comments are in the PR tab ([roadmap §7](archive/ROADMAP-v0.3.md#7-phase-4-pull-requests)); since v0.4 the tab also lists the PR's commits, and review comments are shown and written at their lines inside the diff ([roadmap §7](ROADMAP.md#7-phase-4-pull-request-tab)). |
 | Graph | Columns do not hide themselves when narrow. |
 | v0.2 end-to-end tests | Every scenario has an equivalent headless view test, including moving an untracked file to the trash (`crates/oncode-ui-scm/tests/trash.rs`). Its test servers (git smart-HTTP with Basic auth, a private `sshd`, mock GitHub/GitLab) were rewritten in Rust. |
 | `.deb` package | The package name is `on-code` (derived by the tool from the product name) and the Maintainer field is empty. |

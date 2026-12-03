@@ -1,13 +1,21 @@
-# OnCode Roadmap: After v0.2
+# OnCode Roadmap: v0.4
 
 | | |
 |---|---|
-| **Status** | Implemented (all phases), not released yet. Where the code differs from the design below is listed in [section 12](#12-implementation-notes) |
-| **Date** | November 27, 2026 |
-| **Builds on** | [Design v1.0 (native)](DESIGN.md), which is implemented and released as v0.2.0 |
-| **Scope** | The features planned after v0.2, in phases, with a design for each feature |
+| **Status** | Implemented (all phases), not released yet. Where the code differs from the design below is listed in [section 14](#14-implementation-notes) |
+| **Date** | December 3, 2026 |
+| **Builds on** | [Design v1.0 (native)](DESIGN.md) and the [roadmap for v0.3](archive/ROADMAP-v0.3.md). Both are implemented and released as v0.3.0 |
+| **Scope** | The features planned for v0.4, in phases, with a design for each. Candidates for later releases are listed without a design |
 
-The native rewrite reached parity with the Tauri version, and every open issue is closed. Most of the gaps that remain are not in Git, which is OnCode's main feature. They are **basic editor actions that people use every day**: toggle comment, `Ctrl+D`, duplicate line, and Go to Symbol. This document plans those first, then reliability, then the next Git features, pull requests, and the terminal.
+v0.3 closed the gap in basic editor actions and added the Git and pull request features of the previous roadmap. The gaps that remain are smaller, but people notice them every day:
+
+- people do not learn that a new version exists;
+- there is no quick way to share a link to a line on GitHub or GitLab;
+- right-clicking in the editor shows only Cut, Copy, and Paste, without OnCode's own commands;
+- the pull request tab lacks the commit list, and review comments are not shown in the diff;
+- there are no breadcrumbs and no outline.
+
+This roadmap plans those first. It ends with **SFTP sync and deploy**, for projects that are deployed by copying files to a server.
 
 Code references use a file path and a symbol name, not line numbers, so they stay valid while the code moves. They were checked against the tree on the date above.
 
@@ -15,16 +23,18 @@ Code references use a file path and a symbol name, not line numbers, so they sta
 
 1. [Summary](#1-summary)
 2. [Shared Constraints](#2-shared-constraints)
-3. [Phase 0: Fixes Found During Research](#3-phase-0-fixes-found-during-research)
-4. [Phase 1: Editor Basics](#4-phase-1-editor-basics)
-5. [Phase 2: Reliability](#5-phase-2-reliability)
-6. [Phase 3: Git](#6-phase-3-git)
-7. [Phase 4: Pull Requests](#7-phase-4-pull-requests)
-8. [Phase 5: Terminal](#8-phase-5-terminal)
-9. [Not Planned, or Needs the Project Owner](#9-not-planned-or-needs-the-project-owner)
-10. [Open Questions](#10-open-questions)
-11. [Changes to the Design Document](#11-changes-to-the-design-document)
-12. [Implementation Notes](#12-implementation-notes)
+3. [Phase 0: Release and Packaging Chores](#3-phase-0-release-and-packaging-chores)
+4. [Phase 1: New-Version Notification](#4-phase-1-new-version-notification)
+5. [Phase 2: Open on Remote and Copy Permalink](#5-phase-2-open-on-remote-and-copy-permalink)
+6. [Phase 3: Editor Context Menu](#6-phase-3-editor-context-menu)
+7. [Phase 4: Pull Request Tab](#7-phase-4-pull-request-tab)
+8. [Phase 5: Breadcrumbs and Outline](#8-phase-5-breadcrumbs-and-outline)
+9. [Phase 6: SFTP Sync and Deploy](#9-phase-6-sftp-sync-and-deploy)
+10. [Later](#10-later)
+11. [Not Planned, or Needs the Project Owner](#11-not-planned-or-needs-the-project-owner)
+12. [Open Questions](#12-open-questions)
+13. [Changes to the Design Document](#13-changes-to-the-design-document)
+14. [Implementation Notes](#14-implementation-notes)
 
 ---
 
@@ -32,409 +42,754 @@ Code references use a file path and a symbol name, not line numbers, so they sta
 
 Sizes: **S** is a day or less of work including tests, **M** is a few days, **L** is a week or more.
 
-| Phase | Contents | Size | Target release |
-|---|---|---|---|
-| **P0 Fixes** | Bugs and dead code found while researching this document | S each | v0.3 |
-| **P1 Editor basics** | Toggle comment; multi-cursor commands (`Ctrl+D`, select all occurrences, add cursor above/below); duplicate and delete line; Go to Symbol in file and in workspace; signature help | M–L in total | v0.3 |
-| **P2 Reliability** | Hot exit; `.editorconfig`; change end of line and encoding | L in total | v0.3 |
-| **P3 Git** | Graph search by hash, author, and date; line history (`git log -L`); bisect; blame column; drag a branch onto a branch; drag to reorder in interactive rebase; small extras | L in total | v0.4 |
-| **P4 Pull requests** | Changed files and diff in the PR tab; merge from the app; inline review comments | L in total | v0.5 |
-| **P5 Terminal** | Mouse reporting to TUI programs; IME; inline find bar | M in total | v0.5 |
+| Phase | Contents | Size |
+|---|---|---|
+| **P0 Chores** | Fail a release whose tag does not match the version; pin cargo-packager; `.deb` maintainer and homepage; repository URL; a real-world check of v0.3 | S each |
+| **P1 New-version notification** | Check GitHub Releases at most once a day and offer the download; Help → Check for Updates | M |
+| **P2 Open on remote** | Open the active file or a commit on GitHub/GitLab; Copy Permalink with the selected lines | S–M |
+| **P3 Editor context menu** | A right-click menu with language, editing, and Git commands | M |
+| **P4 Pull request tab** | The PR's commit list; review comments shown and written inside the diff | M |
+| **P5 Breadcrumbs and Outline** | Symbol ranges and a shared symbol cache; breadcrumbs above the editor; an Outline view | M–L |
+| **P6 SFTP** | Map a local folder to a server folder, with menus placed as in VS Code's SFTP extension: upload on save, upload/download, Upload Changed Files from Source Control, sync with a preview, diff with the server, Remote Explorer with Open SSH in Terminal | L |
 
-The order is the order of work. P0 comes first because P2 builds on one of its fixes (the single save pipeline). P1 and P2 are what users notice every day. **P3, P4, and P5 do not depend on one another** and can be done in any order; small items such as terminal mouse reporting can be pulled forward.
+Target release: **v0.4** (see [open questions](#12-open-questions) for splitting it). The phases do not depend on each other. Only P3's menu grows when P2 and P6 register their commands, and that happens without changes to P3. Recommended order: P0, then P1–P3 (small, and visible at once), then P4 and P5, then P6, the largest.
 
 ---
 
 ## 2. Shared Constraints
 
-These apply to every feature below.
+These apply to every feature below. The editor component's limits described in the [v0.3 roadmap](archive/ROADMAP-v0.3.md#2-shared-constraints) still apply: only the first selection can be read, and a block edit is sent as one `apply_lsp_edits` edit.
 
-**The editor component.** The editor is `EditorState`, which is gpui-base's `InputBaseState<EditorMode>` re-exported through gpui-component 0.10.0. Three of its limits shape most of the editor designs:
+**Right-click menus in the editor.** The only working hook is the `Editor` element's `.context_menu(|menu, window, cx| …)` (gpui-component `src/input/editor.rs`). Calling `EditorState::on_context_menu` directly does not last, because the `Input` element sets its own handler again on every render.
 
-- Its atomic multi-range edit (`replace_text_in_ranges`) and its undo transactions are `pub(crate)`, so OnCode cannot call them. The public `apply_lsp_edits` applies edits one after another, each against the text the previous edit produced. **Rule: send one edit that covers the whole block of lines**, as `move_lines` in `crates/oncode-ui/src/editor/mod.rs` already does (pure function in `editor/lines.rs`, then one `apply_lsp_edits` and one `set_selected_range`). One edit is also one undo step. When several edits are unavoidable, sort them from the end of the file backwards, as `apply_workspace_edit` in `crates/oncode-ui-lsp/src/edits.rs` does.
-- Only the first selection can be read (`selected_range`), and `set_selected_range` removes the extra cursors. `add_selection` adds a selection and keeps the first one first. There is no public way to read or replace all selections.
-- Popovers anchored at the caret are `pub(crate)`, and the `Lsp` struct has no slot for signature help.
+The builder receives an empty gpui-component `NativeMenu` (`menu`, `menu_with_disabled`, `submenu`, `separator`). It returns the whole menu; the default items are not added. Items carry a gpui `Action`. OnCode commands are reached through the existing `oncode::MenuCommand { id, key }` action (`crates/oncode-ui/src/app_menu.rs`), which runs the command in the active window. On Linux the menu is drawn as a popup; on macOS and Windows it is the system menu.
 
-If a feature is truly blocked by these limits, the fallback is a patched copy of gpui-base through `[patch.crates-io]`. It is not needed for anything in this document.
+**The diff component already supports annotations.** gpui-component's `Diff` (`src/diff/mod.rs`) has:
+- `annotations` with one `render_annotation` renderer;
+- `gutter_markers` with `render_gutter_marker`;
+- `decorations`;
+- `on_add_annotation`, which shows a "+" button on hover and at the end of a selection;
+- `on_line_click` and `on_line_hover`.
 
-**Shortcuts.** OnCode commands catch keys in `intercept_keystrokes` (`crates/oncode-ui/src/commands.rs`) before GPUI's own key bindings, so an OnCode binding wins over a component binding. Default keys follow **VS Code's defaults per platform**, so people who switch keep their muscle memory. Every new command gets a command id in the same style as the existing ones, so it can be rebound in `keybindings.json`, and appears in the command palette and the relevant menu.
+`DiffView::render_body` (`crates/oncode-ui-diff/src/diff_tab.rs`) uses only `annotations`, `render_annotation`, and `on_line_click`, for its stage actions. No other crate has a way to add anything to a diff yet. [7.2](#72-review-comments-inside-the-diff) adds one.
 
-**Drawing at a text position.** `FileView::line_hint_layer` (`crates/oncode-ui/src/editor/view.rs`) draws inline blame in a `canvas` laid over the editor, positioned after the editor's prepaint through `line_end`, which uses `bounds_for_range`. The public `range_to_bounds` gives the pixel bounds of any byte range. The signature help popup and the blame column both reuse this pattern.
+**Network.** HTTP goes through reqwest with rustls and the system proxy, in `oncode-forge` (`http::client`: UA `OnCode`, 10 s connect and 30 s total timeouts). UI crates do not depend on reqwest. New network code lives in a backend crate and is called through an `oncode-core` API with `spawn_core`.
 
-**Tests.** Every feature gets headless view tests (`#[gpui_kit::test]`) against the real backend, as in [DEVELOPMENT.md](DEVELOPMENT.md). LSP features extend the mock server in `crates/oncode-lsp/src/mock.rs`. Forge features add `wiremock` fixtures in the test file that needs them; there is no shared mock module. Tests never wait on GPUI timers.
+**Trust.** A project file that makes OnCode contact a server or run a program (P6's `.oncode/sftp.json`) is read only in trusted folders, like `.oncode/settings.json` and the `USER_ONLY` keys (`crates/oncode-core/src/settings.rs`).
+
+**Shortcuts and commands.** As before:
+- default keys follow VS Code per platform;
+- every action is a command with an id that can be rebound in `keybindings.json`;
+- every command appears in the command palette and in the relevant menu.
+
+**Tests.**
+- Headless view tests (`#[gpui_kit::test]`) run against the real backend.
+- Forge features add `wiremock` fixtures in the test file that needs them.
+- LSP features extend the mock server (`crates/oncode-lsp/src/mock.rs`).
+- SSH features use the private `sshd` started by `crates/oncode-ui-scm/tests/ssh.rs`.
+- A test repository can give a remote a github.com-style URL and still fetch from a local bare repository with `git config url.<local path>.insteadOf <url>`. That lets forge view tests use git and the mock API together, which the PR tab tests could not do so far.
+- Tests never wait on GPUI timers.
 
 ---
 
-## 3. Phase 0: Fixes Found During Research
+## 3. Phase 0: Release and Packaging Chores
 
 All of these are size S.
 
 | Problem | Where | Fix |
 |---|---|---|
-| **"File History" in the Source Control row menu shows the wrong file.** The menu sends `[root, path]`, but the `git.fileHistory` command ignores its arguments and shows the active editor's file | Menu: `common_menu` in `crates/oncode-ui-scm/src/view.rs`. Command: `file_history_of_active` in `crates/oncode-ui-graph/src/lib.rs` | Read `root` and `path` from the arguments; fall back to the active file only when there are none |
-| **Format on Save is skipped** by Save All, by "Save" in the close-tab prompt, and by both auto-save modes. Only `file.save` goes through `save_with_format` | `save_with_format` in `crates/oncode-ui/src/editor/format.rs`; `file.saveAll` in `editor/mod.rs`; `FileTab::can_close` in `editor/view.rs`; auto-save in `editor/buffer.rs` and `editor/mod.rs` | **One save pipeline:** a single "before save" step in `Buffer::save_checked` that edits the `EditorState` first (the way `apply_formatted` does), so every save path formats. `.editorconfig` ([5.2](#52-editorconfig)) hooks into the same step |
-| **Merge state is fetched but never shown** in the PR tab, and HTTP 405 (GitHub's answer when a PR cannot be merged) falls through to "Unexpected response" | `PullRequestTab::render` in `crates/oncode-ui-forge/src/views.rs` (the unused `mergeable_text` is in `logic.rs`); `status_error` in `crates/oncode-forge/src/http.rs` | Show the merge state line; map 405 to a clear message. Both are needed for [7.2](#72-merge-from-the-app) anyway |
-| **Git Output records only stderr.** Commands whose result is on stdout show an empty entry | The logger call in `crates/oncode-git/src/runner.rs` | Record stdout for write commands too (trimmed and capped). Bisect ([6.3](#63-bisect)) depends on this |
-| **Terminal dead code.** `FlowControl` and `term_set_paused` are never used, so PTY back-pressure is never applied; `Emulator::flush_sync` is never called, so a synchronized update that a program never closes is not ended at its deadline | `crates/oncode-ui-terminal/src/flow.rs`, `emulator.rs`; `crates/oncode-core/src/api/term.rs` | Wire both in, or delete them. Wiring is preferred: a program that floods output (`cat` of a huge file) should not freeze the UI |
-| **Doc comments describe things that do not exist**: `key_to_bytes` says ordinary text "arrives through the text input/IME path", and the terminal mentions a find bar | `crates/oncode-ui-terminal/src/keys.rs` | Correct them now; [8.2](#82-ime) and [8.3](#83-inline-find-bar) make them true later |
+| **A release can carry the wrong version.** The first v0.3.0 tag pointed at a commit whose `Cargo.toml` still said 0.2.0, so the draft release got `…_0.2.0_…` installers | `.github/workflows/release.yml` | A small `verify-version` job on ubuntu that the `build` job lists in `needs:`. It fails when `${GITHUB_REF_NAME#v}` differs from `version` under `[workspace.package]` in `Cargo.toml`. It runs only for tags, so a mismatch fails once, before the five builds start |
+| **cargo-packager is not pinned.** CI installs the newest release, so a new version can change the packages without any change in the repository | `cargo install cargo-packager --locked` in `release.yml` | `--version 0.11.8`, the version the packaging was checked with. Upgrade it on purpose |
+| **The `.deb` has an empty `Maintainer:` field and no `Homepage:`.** cargo-packager writes `Maintainer` from the packager's `authors` (falling back to Cargo's `package.authors`), and neither is set | `[package.metadata.packager]` in `app/Cargo.toml` | Set `authors` (the value comes from the project owner, see [open questions](#12-open-questions)) and `homepage`. Keep the package name `on-code`: renaming it would leave 0.3 installs side by side with the new package, and cargo-packager's Debian config has no `Replaces`/`Conflicts` keys to handle that |
+| **The code does not know its own repository.** The GitHub slug appears only in `README.md` | `[workspace.package]` in `Cargo.toml` | Add `repository = "https://github.com/OkkyRoyDirgantara/oncode"`. [P1](#4-phase-1-new-version-notification) reads it through `env!("CARGO_PKG_REPOSITORY")`, and the packager's `homepage` can use the same URL |
+| **v0.3's forge and LSP features were tested only against mocks** (wiremock and the mock language server), and [DESIGN.md §15.6](DESIGN.md#156-never-run-yet) "Never run yet" predates the release builds on real macOS and Windows runners | — | Before new work, try on real services: merge and review on github.com and gitlab.com; signature help and Go to Symbol with a real language server (rust-analyzer, typescript-language-server); each installer on its OS. The project owner updates §15.6 with what has been run |
 
 ---
 
-## 4. Phase 1: Editor Basics
+## 4. Phase 1: New-Version Notification
 
-### 4.1 Toggle line and block comment
+**What.** OnCode tells people when a newer release exists. About 10 seconds after launch, at most once a day, it asks GitHub for the latest release. When that release is newer than the running version, a notification offers it:
 
-**What.** `Ctrl+/` (`Cmd+/` on macOS) comments or uncomments the selected lines with the language's line comment. `Shift+Alt+A` wraps or unwraps the selection in the block comment. If every non-blank selected line is already commented, the command uncomments; otherwise it comments all of them, at the smallest indentation of the block, as VS Code does.
+```
+┌───────────────────────────────────────────────┐
+│ OnCode 0.4.0 is available                     │
+│ You are using 0.3.0.                          │
+│                [Skip This Version] [Download] │
+└───────────────────────────────────────────────┘
+```
+
+**Download** opens the release page in the browser, where the installers are. **Skip This Version** hides that version for good; a newer one is offered again. Help → **Check for Updates…** checks right away. It ignores the daily limit and the skipped version, and says "OnCode is up to date" when there is nothing newer.
 
 **Design.**
 
-- No comment tokens exist anywhere today: the component's `LanguageConfig` has only brackets, auto-closing pairs, and indentation rules, and its grammar config has none either. Add `line_comment: Option<&'static str>` and `block_comment: Option<(&'static str, &'static str)>` to `LanguageInfo` in `crates/oncode-ui/src/editor/language.rs`, and fill them for every language in the table (`jsonc` gets `//`; plain `json` gets none, and the command does nothing).
-- Pure functions `toggle_line_comment` and `toggle_block_comment` in `editor/lines.rs` return the same shape as `move_lines`: one replacement for the whole line block plus the new selection.
-- Commands `editor.toggleLineComment` and `editor.toggleBlockComment`, registered like `editor.moveLineUp` (`with_file`, `when(has_text)`, `keys_when(editor_focused)`), added to the Edit menu.
+- **Backend.** New `crates/oncode-forge/src/release.rs` with `latest_release(api_base, repo: &RepoRef) -> Result<Release { tag, html_url }>`.
+  - It sends an unauthenticated `GET {api_base}/repos/{owner}/{name}/releases/latest`. GitHub leaves drafts and pre-releases out of this answer, so a draft never triggers a notification.
+  - It reuses `http::client()`, so the system proxy and the timeouts apply.
+  - The repository comes from `env!("CARGO_PKG_REPOSITORY")` ([P0](#3-phase-0-release-and-packaging-chores)), parsed with the existing `parse_remote_url` (`crates/oncode-forge/src/remote.rs`). A fork that changes that one line checks its own releases.
+- **Decision as a pure function.** `should_notify(current, latest, skipped, last_check, now)` in a new `crates/oncode-core/src/api/update.rs`.
+  - Tags are `vX.Y.Z`; versions are compared with the `semver` crate, already in `Cargo.lock` as an indirect dependency, which becomes a direct one.
+  - The core API `update_check(core, manual)` wraps the request and this decision.
+- **Remembered state.** `Persisted` in `crates/oncode-core/src/store.rs` (`state.json`) gains `last_update_check` and `skipped_version`, with a getter and setter each on `Store`.
+- **Setting.** `workbench.checkForUpdates` (bool, default `true`).
+  - `WorkbenchSettings` derives `Default`, which would give `false`, so it gets a manual `Default`, as `FilesSettings` does.
+  - The key is added to `USER_ONLY`, so a project cannot turn the check on or off.
+  - It is shown in Settings → Workbench through a new entry in `FIELDS` (`crates/oncode-ui-settings/src/model.rs`), and the test that lists every field in order is updated.
+- **When.** One task per process, started in `app/src/main.rs` after the first window opens. It is not started in `oncode_ui::init`, which the test harness calls.
+- **The notification.**
+  - It uses gpui-component's `Notification` with `.action` / `.content`, as `crates/oncode-ui-scm/src/prompts.rs` (`toast`, `ToastAction`) already does for toasts with buttons.
+  - It has a fixed id (`id1::<UpdateNotice>(version)`), so it never shows twice.
+  - Download uses `cx.open_url` and accepts only `http`/`https` URLs, as `safe_external_url` in `crates/oncode-ui-forge/src/util.rs` does.
+- **Command.** `update.check` "Check for Updates…", added to the Help menu in `crates/oncode-ui/src/menubar.rs`.
+- **Errors.**
+  - An automatic check that fails (offline, rate limit, no release yet) is only logged.
+  - A manual check shows the error in a toast.
+- **Privacy.** The request carries no identifier: just the user agent, and the IP address that any connection reveals. The setting turns it off completely.
 
-**Limits.** With several cursors the command applies to the first selection only ([section 2](#2-shared-constraints)). Files with embedded languages (`<script>` in HTML or Vue, code blocks in Markdown) use the file's own language; using the syntax tree to find the inner language is left for later.
+**Limits.** Notify only. Downloading and installing the update needs a signing key and a published manifest ([section 11](#11-not-planned-or-needs-the-project-owner)). A `.deb` in `/usr/bin` could not replace itself without root anyway.
 
-**Tests.** Unit tests for the pure functions (indentation, blank lines, mixed commented and uncommented lines, CRLF, a selection ending at column 0 of the next line); a view test that toggles twice, gets the original text back, and undoes each toggle in one step.
+**Tests.**
+- wiremock tests for `latest_release`: a normal answer, 404 when the repository has no release, and 403 for a rate limit.
+- Unit tests for `should_notify`:
+  - an older or equal version;
+  - the skipped version, and a newer one after it;
+  - within 24 hours, and a manual check that ignores both.
+- A view test with the API base pointed at wiremock (the base is a field of `Core`, default `https://api.github.com`): `update.check` shows the notification, and Skip stores the version.
 
 **Size.** M.
 
-### 4.2 Multi-cursor commands
+---
+
+## 5. Phase 2: Open on Remote and Copy Permalink
 
 **What.**
+- **Copy Permalink** puts on the clipboard a link to the active file at the current commit, with the selected lines. Example: `https://github.com/acme/app/blob/3f2c…/src/main.rs#L10-L14`.
+- **Open on Remote** opens that link in the browser.
+- In the Graph, a commit's menu gets **Open Commit on Remote** and **Copy Commit Link**.
 
-| Command | Key | Today |
-|---|---|---|
-| `editor.addCursorAbove` / `editor.addCursorBelow` | Linux `Shift+Alt+↑/↓`, Windows `Ctrl+Alt+↑/↓`, macOS `Cmd+Alt+↑/↓` | Already works through the component's own bindings, but has no command, palette entry, or menu item |
-| `editor.addSelectionToNextFindMatch` | `Ctrl+D` / `Cmd+D` | Missing |
-| `editor.selectHighlights` (select all occurrences) | `Ctrl+Shift+L` / `Cmd+Shift+L` | Missing |
-
-**Design.**
-
-- **Add cursor above/below:** commands that dispatch the component's `AddCursorAbove` / `AddCursorBelow` actions (from `gpui_kit::base::input`, not re-exported by gpui-component), the same way `editor.goToDefinition` dispatches an action.
-- **`Ctrl+D`:** with an empty selection, select the word under the cursor (`RopeExt::word_range`); later presses search whole-word and case-sensitive. With a non-empty selection, search the selected text literally. Each press finds the next occurrence after the last one added, wrapping at the end of the file, and calls `add_selection`. Because all selections cannot be read, a small tracker per editor remembers the last range added and the text revision it was added at; it resets when `selected_range` changes on its own (a click, or typing).
-- **`Ctrl+Shift+L`:** find every occurrence, `set_selected_range` the first, `add_selection` the rest. Capped (e.g. 10,000) with a toast when the cap is hit.
-
-**Tests.** View tests: `Ctrl+D` three times then typing replaces three occurrences; the tracker resets after a click; `Ctrl+Shift+L` on a word with occurrences inside other words selects only whole words.
-
-**Size.** S for add cursor; M for `Ctrl+D` and select all.
-
-### 4.3 Duplicate and delete line
-
-**What.** `editor.copyLinesDown` / `editor.copyLinesUp` duplicate the lines touched by the selection; `editor.deleteLines` deletes them.
-
-| Command | Linux | Windows | macOS |
-|---|---|---|---|
-| Copy lines down/up | `Ctrl+Shift+Alt+↓/↑` | `Shift+Alt+↓/↑` | `Shift+Option+↓/↑` |
-| Delete lines | `Ctrl+Shift+K` | `Ctrl+Shift+K` | `Cmd+Shift+K` |
-
-These are VS Code's defaults. On Linux, `Shift+Alt+↑/↓` is add-cursor in both VS Code and the editor component, so copy lines takes `Ctrl+Shift+Alt` there and nothing conflicts.
-
-**Design.** Pure `duplicate_lines` and `delete_lines` in `editor/lines.rs`, registered like move line, added to the Edit menu (the Selection section).
-
-**Tests.** Unit tests (last line without a trailing newline, CRLF, selection across lines); a view test for each command including one undo step.
-
-**Size.** S.
-
-### 4.4 Go to Symbol
-
-**What.** `Ctrl+Shift+O` lists the symbols of the current file; moving through the list previews the location in the editor, and Enter jumps there. `Ctrl+T` searches symbols across the workspace. Both work without a language server through a simpler fallback.
+These are the links people paste into chats, issues, and reviews.
 
 **Design.**
 
-- **LSP:** `crates/oncode-lsp` has neither `textDocument/documentSymbol` nor `workspace/symbol`. Add both to the `Feature` enum, the client capabilities (hierarchical document symbols supported), and `server_supports` in `capabilities.rs`. Requests use the generic typed `request`.
-- **UI:** commands in `crates/oncode-ui-lsp/src/lib.rs`, modeled on `find_references` (request through the hub, then a quick pick). The file list uses `QuickPickOptions::on_highlight` for the live preview, shows nesting as indentation, and the symbol kind as the description. The workspace list uses `QuickPickOptions::with_search`, sends the query to every running server (`LspHub::servers`), and merges the results.
-- **Fallback without a server:** the "Go to Definition without a language server" extension already finds definitions with a keyword regex in `crates/oncode-workspace/src/symbols.rs` (`definition_pattern`, `score`). Generalize it to capture any defined name: over the current buffer's text for the file list, and through the project search for the workspace list. Results are labeled "(text match)" so users know they are approximate.
-- **Later upgrade:** a tree-sitter outline. The grammar crates in the lockfile ship tags queries (`TAGS_QUERY`) for Rust, Python, JavaScript, TypeScript, Go, and Java; using them needs a direct dependency on `tree-sitter`. Not part of this phase.
+- **URL builder.** New pure module `crates/oncode-forge/src/web_links.rs`:
 
-**Tests.** Extend the mock LSP server with both methods; view tests for both lists with a server, and for the fallback without one.
+  | Link | GitHub | GitLab |
+  |---|---|---|
+  | File at a commit | `{web}/{owner}/{name}/blob/{sha}/{path}` | `{web}/{owner}/{name}/-/blob/{sha}/{path}` |
+  | Lines | `#L10` or `#L10-L14` | `#L10` or `#L10-14` |
+  | Commit | `{web}/{owner}/{name}/commit/{sha}` | `{web}/{owner}/{name}/-/commit/{sha}` |
 
-**Size.** M for each list, including the fallback.
+  Each path segment is percent-encoded (spaces, `#`, `?`). GitLab subgroups are already part of `RepoRef.owner`. The base `{web}` is `ForgeHost::web_base` when a logged-in account matches the host, which covers GitHub Enterprise and self-hosted GitLab. Otherwise it is `https://{host}`, as `forge_context` (`crates/oncode-core/src/api/forge.rs`) builds it.
+- **Which remote.**
+  - First choice is the remote of the current branch's upstream (`RepoSnapshot.upstream.name`, for example `origin/main`). It is matched against `Repo::remotes()` by the longest name that prefixes it, because remote names may contain `/`.
+  - Otherwise `origin`, then the first remote.
+  - The forge kind is decided as in `forge_context`. A remote that is neither GitHub nor GitLab (Gitea, Bitbucket) gets the message "Only GitHub and GitLab remotes are supported".
+- **Which commit.**
+  - The full sha of HEAD, so the link keeps pointing at the same text after the branch moves.
+  - New `Repo::is_on_remote(sha, remote)` in `crates/oncode-git/src/ops.rs` runs `git for-each-ref --contains <sha> --count=1 refs/remotes/<remote>/`.
+  - When HEAD is not on the remote yet, the link is still copied or opened, with a warning toast: "HEAD is not pushed to origin yet; the link will not work until it is."
+- **Which lines.**
+  - The selection becomes lines as in `line_history_of_active` (`crates/oncode-ui-graph/src/lib.rs`).
+  - Those lines are mapped to HEAD's lines with `map_lines_to_head` (`crates/oncode-ui-graph/src/paths.rs`), so unsaved edits above the selection do not shift the anchor.
+  - Lines that exist only in the editor give a link without an anchor and a note.
+- **Commands.**
+  - `git.openFileOnRemote` "Open on Remote" and `git.copyPermalink` "Copy Permalink".
+  - They are registered in `crates/oncode-ui-graph/src/lib.rs` next to `git.lineHistory`, whose crate already has `locate_in_repo` and `map_lines_to_head`.
+  - Like the other Git commands there, they exist only in trusted folders inside a repository.
+  - They appear in the Git menu, the command palette, and [P3](#6-phase-3-editor-context-menu)'s editor menu. The Explorer's file menu (`build_menu` in `crates/oncode-ui-explorer/src/explorer.rs`) gets "Open on Remote", without lines.
+- **Graph.** `commit_menu` (`crates/oncode-ui-graph/src/menus.rs`) gets two items:
+  - "Open Commit on Remote", through a new `GitAction::OpenUrl`;
+  - "Copy Commit Link", through the existing `GitAction::Copy`.
 
-### 4.5 Signature help
+**Limits.**
+- GitHub and GitLab only.
+- A self-hosted server reached over plain `http` or a custom web port is linked as `https://{host}` unless a logged-in account gives its real base.
 
-**What.** Typing `(` or `,` in a call shows the function's signature above the caret, with the current parameter highlighted. It closes when the caret leaves the call or on Escape. `Ctrl+Shift+Space` shows it on demand. Today this is listed as missing in [DESIGN.md §15.4](DESIGN.md#154-different-from-v02-or-not-yet-done).
+**Tests.**
+- Unit tests for the builder: GitHub and GitLab, a GitLab subgroup, a GitHub Enterprise base, a path with spaces and `#`, one line and a range.
+- A git test for `is_on_remote`: pushed, then not pushed.
+- A view test with a repository whose remote URL is `https://github.com/acme/app.git` (nothing is fetched): select lines, run `git.copyPermalink`, and read the expected URL from the test clipboard. An unpushed commit shows the warning.
+
+**Size.** S–M.
+
+---
+
+## 6. Phase 3: Editor Context Menu
+
+**What.** Right-clicking in the editor shows OnCode's own commands, as in VS Code:
+
+```
+Go to Definition                F12
+Find References                 Shift+F12
+Rename Symbol                   F2
+Show Code Actions               Ctrl+.
+────────────────────────────────────────
+Go to Symbol in Editor…         Ctrl+Shift+O
+Format Document                 Shift+Alt+F
+Change All Occurrences          Ctrl+Shift+L
+────────────────────────────────────────
+Cut                             Ctrl+X
+Copy                            Ctrl+C
+Paste                           Ctrl+V
+────────────────────────────────────────
+Toggle Line Comment             Ctrl+/
+Toggle Block Comment            Shift+Alt+A
+────────────────────────────────────────
+Git                           ▸ Open Changes, Toggle Blame, Line History,
+                                File History, Open on Remote, Copy Permalink
+SFTP                          ▸ Upload, Download, Diff with Remote   (P6)
+────────────────────────────────────────
+Command Palette…                Ctrl+Shift+P
+```
 
 **Design.**
 
-- Already present: the client capability, `Feature::SignatureHelp`, `signature_trigger_characters` in `crates/oncode-lsp/src/client.rs`, and mock server support.
-- **Trigger:** in `LspHub::attach` (`crates/oncode-ui-lsp/src/hub.rs`), subscribe to the editor's edit events (as `editor/buffer.rs` does) and send `textDocument/signatureHelp` when a trigger character is typed. Results that arrive after the caret moved on are dropped.
-- **Display:** a new extension point next to `LineHintProvider` in `editor/buffer.rs`: a caret popup per path (content as Markdown, the active parameter's range). `FileView` renders it with `deferred(anchored(...))` above the caret, placed by `range_to_bounds` of the caret. Above, because the completion menu opens below.
-- **Closing:** observe the editor state and close when the caret leaves the call's parentheses or the file changes; Escape is caught with `commands::capture_keys`.
-- Not used: the component's public `present_hover` could show the text, but a mouse hover replaces it immediately.
+- `FileView::render` (`crates/oncode-ui/src/editor/view.rs`) passes `.context_menu(context_menu::build)` to the `Editor` element.
+- New `crates/oncode-ui/src/editor/context_menu.rs` builds the menu the way `crates/oncode-ui/src/menubar.rs` builds the title-bar menus:
+  - a static list of command ids, grouped by separators;
+  - an id that is not registered in this window is left out, and one whose `when` is false is shown disabled.
 
-**Tests.** View tests with the mock server: typing `(` shows the popup with the right active parameter; `,` moves it; Escape and moving out close it; a late reply after the caret moved is ignored.
+  So other crates add items **just by registering their commands**. The Git items appear only in trusted repositories, the LSP items are disabled without a server, and P2's and P6's items appear once those phases exist. No new extension point is needed.
+- Items run through `MenuCommand { id, key }`. The listed commands take no arguments and act on the active editor, which is the one just clicked. The key shown comes from the command's binding.
+- Cut, Copy, Paste, and Select All dispatch the component's own actions (`gpui_base::input::{Cut, Copy, Paste, SelectAll}`). Their enabled state comes from `state.context_menu_capabilities()`: nothing to cut without a selection, nothing to paste in a read-only editor.
+- New command `editor.showCodeActions` "Show Code Actions" dispatches the component's `ToggleCodeActions`. It gets no binding of its own, because the component already binds `Ctrl+.` (`Cmd+.` on macOS), as VS Code does. Before this, code actions had no command and no menu item.
+- Right-clicking outside the selection first moves the cursor to the clicked position (component behavior). Go to Definition, Line History, and Copy Permalink therefore act on the line that was clicked.
+- This also resolves a deviation recorded in the [v0.3 roadmap](archive/ROADMAP-v0.3.md#12-implementation-notes): Line History is now in the editor's right-click menu.
+
+**Limits.** The menu is the same for every file type, apart from items hidden or disabled by their command's state. Per-language items are left for later.
+
+**Tests.**
+- A unit test of the list-to-entries step: an unregistered id is hidden, a false `when` disables, and separators collapse when a group is empty.
+- A view test: right-click a line, find "Line History" by label, click it, and Line History opens for the clicked line (the pattern of `crates/oncode-ui-explorer/tests/explorer.rs`). If the drawn fallback menu cannot be found in headless tests, the test checks the builder's output instead.
+
+**Size.** M.
+
+---
+
+## 7. Phase 4: Pull Request Tab
+
+### 7.1 Commit list
+
+**What.** The PR tab lists the pull request's commits (short hash, subject, author, time, oldest first), where today it shows only their number. Clicking a commit shows its changed files, and each file opens its diff. v0.2 had this list ([DESIGN.md §15.4](DESIGN.md#154-different-from-v02-or-not-yet-done)).
+
+**Design.**
+
+- The commits come from the repository, not the API. `forge_pr_files` (`crates/oncode-core/src/api/forge.rs`) already fetches the PR head into the hidden ref `refs/oncode/pr/<n>` and computes `base` with a merge-base. It now also runs `git_log` with `LogQuery { revs: ["{base}..refs/oncode/pr/<n>"], .. }`.
+  - It costs no extra API calls, works the same for GitHub and GitLab, and always matches the changed files shown next to it.
+  - `check_ref` accepts the range as it is.
+- `PrFiles` gains `commits` (capped at 250, the most GitHub's API lists, with "and N more") and `head_oid`, the sha of the fetched head. Today `head` is only the ref name.
+- Clicking a commit expands it in place with its files (`git_commit_detail`). Each file opens `DiffSource::Commit { oid, parent: None }` through `oncode_ui_diff::open_diff`, as the Graph's commit details do (`crates/oncode-ui-graph/src/graph_tab.rs`).
+  - It does not use `git.showCommit`. The Graph runs with `--exclude=refs/oncode/*`, so a commit reachable only from the PR ref never becomes a row, and the reveal hunt would page through up to 20,000 rows before giving up.
+- When the fetch fails, or the folder is restricted, the count from the API stays, as today.
+
+**Size.** S–M.
+
+### 7.2 Review comments inside the diff
+
+**What.** Opening a changed file from the PR tab shows each review thread under the line it belongs to, with a marker in the gutter. Hovering a line, or selecting lines, shows a "+" button that starts a new comment there. Replies and pending comments appear in the same place. Today all of this is a list in the PR tab, and a new comment needs its line number typed in.
+
+**Design.**
+
+- **An extension point in `oncode-ui-diff`.** A provider registry follows the pattern of `Buffers::set_line_hint_provider` (`crates/oncode-ui/src/editor/buffer.rs`).
+  - Providers are keyed by repository root, `DiffSource`, and path.
+  - A provider returns extra `DiffAnnotation`s (each with its own id name), `DiffGutterMarker`s, and an optional "add" handler.
+  - The diff view observes a small notifier entity, so the PR tab can make it refresh after posting.
+  - A registry survives the tab being rebuilt, because `TabKind::build` only sees the tab's parameters; holding the view after `open_diff` would not.
+  - The dependency already points the right way: `oncode-ui-forge` depends on `oncode-ui-diff`.
+- **`DiffView::render_body`.**
+  - Drop the early return for sources without stage actions (`actions_for`), which today means a `Range` diff never gets annotations.
+  - Merge the provider's annotations with the existing `diff-change` ones.
+  - Let `render_annotation` dispatch by id name.
+  - Pass the provider's markers to `gutter_markers` / `render_gutter_marker` and its handler to `on_add_annotation`.
+- **Mapping.** `ReviewSide::Left` → `DiffSide::Original` and `ReviewSide::Right` → `DiffSide::Modified`, with the same line number, at `DiffLinePosition::new(PATCH_PATH, side, line)`. Outdated comments (`line: None`) stay in the PR tab's list, under "Outdated".
+- **Thread block.**
+  - Author, time, and body of each comment.
+  - **Reply**, which reuses the tab's existing prompt and `reply`.
+  - Pending comments, marked "Pending" with a remove button.
+- **New comment.** The "+" handler receives a `DiffLineRange`. It asks for the body and calls `add_pending_comment` (`crates/oncode-ui-forge/src/views.rs`) with the side and the last line of the range: a single-line comment, as before. Multi-line comments are [later](#10-later).
+- **Consistency.** A review is submitted against `detail.pull_request.head_sha`, while the diff shows the locally fetched head. When `PrFiles.head_oid` differs (someone pushed in between), the tab shows "The pull request changed since it was loaded" with Refresh, and Submit is disabled until then.
+- **GitLab renames.** A comment on the old side of a renamed file sends `old_path` = the original path. Today both paths are the new one.
+
+**Limits.** The diff keeps full context up to 40,000 lines; larger files keep 200 lines around each change. A comment outside those lines stays in the list only.
+
+**Tests.**
+- Diff provider: annotations render under their ids; clicking `("add-annotation", ix)` calls the handler with the right side and line.
+- PR tab view test, with git fetching through `insteadOf` and the API on wiremock:
+  - open a file diff from the tab;
+  - the thread shows under its line;
+  - "+" adds a pending comment;
+  - the submitted review's body has the right path, line, and side;
+  - a head that changed blocks Submit.
+- A core test for the commit list, built like the existing `refs/pull/3/head` test in `crates/oncode-core/src/api/forge.rs`.
+
+**Size.** M.
+
+---
+
+## 8. Phase 5: Breadcrumbs and Outline
+
+### 8.1 Symbol ranges and a shared cache
+
+Go to Symbol already gets a file's symbols, from the language server (`document_symbol_provider` in `crates/oncode-ui-lsp/src/symbols.rs`) or from text patterns (`text_outline` → `oncode_workspace::outline`). Its `SymbolItem` (`crates/oncode-ui/src/editor/goto_symbol.rs`) has only a start position and a depth. To know which symbols **contain** the cursor, it needs an end.
+
+- **`SymbolItem` gains `end_line` and `end_column`.**
+  - From the language server: `range.end`, the symbol's full extent. `selection_range` stays the position that the list jumps to.
+  - From text patterns: the line before the next symbol at the same or a lower depth, or the end of the file. This is exact for indentation-based languages and approximate elsewhere. A tree-sitter outline is [later](#10-later).
+- **New per-buffer cache `DocumentSymbols`** in `crates/oncode-ui/src/editor/`.
+  - Refreshed 300 ms after `BufferEvent::Edited`, and right away on `Loaded`, `Saved`, and when a language server starts.
+  - A generation counter drops answers to older requests.
+  - The breadcrumbs and the Outline read it, and Go to Symbol in Editor can use it instead of asking again.
+
+### 8.2 Breadcrumbs
+
+**What.** A row above the editor shows where the cursor is:
+
+```
+src › services › auth.py  ›  class AuthService  ›  def login
+```
+
+It is updated as the cursor moves. Clicking a symbol opens Go to Symbol in Editor with that symbol highlighted. Clicking a folder or file reveals it in the Explorer.
+
+**Design.**
+
+- The row is drawn at the top of `FileView::render`'s ready state, with the same flat style as the conflict banner there. It uses gpui-kit's `Breadcrumb` / `BreadcrumbItem` (`on_click`), which OnCode does not use yet.
+- The path is relative to the folder (`relative_to` in `crates/oncode-ui/src/editor/mod.rs`).
+- The symbol chain is every cached symbol whose range contains the cursor, outermost first.
+- The cursor is followed like `EditorStatus` (`crates/oncode-ui/src/editor/mod.rs`) and `SignatureWatch` (`crates/oncode-ui-lsp/src/signature.rs`) do it: observe the `EditorState` and compare the cursor. The row re-renders only when the chain changes.
+- New command `explorer.revealInExplorer` "Reveal in Explorer View" reveals a path in the Explorer tree through the existing `Explorer::reveal`. The breadcrumb's path segments use it, and the editor tab menu can too. (`explorer.revealActiveFile` reveals in the system file manager instead.)
+- Setting `editor.breadcrumbs` (default `true`). Images have no row.
+
+### 8.3 Outline view
+
+**What.** A sidebar view lists the active file's symbols as a tree. The symbol at the cursor is highlighted, and the list scrolls to keep it visible. Clicking a symbol moves the cursor there and focuses the editor.
+
+**Design.**
+
+- A `SidebarView` with id `outline`, registered with `register_sidebar` (`crates/oncode-ui/src/workbench.rs`).
+  - Order 60, after Pull Requests (50), so the existing icons keep their places.
+  - It follows the active editor through `WorkbenchEvent::ActiveTabChanged`, like `EditorStatus`.
+- The cached symbols are already flattened in document order with a depth. The view draws them in a `uniform_list` (as the Explorer does), indented by depth, with a collapse toggle per symbol that has children.
+- It has empty states for "No editor", "No symbols", and "Loading…".
+
+**Tests** (8.1–8.3).
+- The mock language server answers `documentSymbol` with nested symbols and full ranges: a `class` with indented `def`s inside it. Today it returns a flat list whose range is just the name.
+- Unit tests: the containment chain at several cursor positions, the ends computed for the text-pattern fallback, and an older generation dropped.
+- View tests:
+  - the breadcrumb follows the cursor across two functions;
+  - a click on a symbol highlights it in Go to Symbol;
+  - the Outline is nested, and a click moves the cursor.
 
 **Size.** M–L.
 
 ---
 
-## 5. Phase 2: Reliability
+## 9. Phase 6: SFTP Sync and Deploy
 
-### 5.1 Hot exit
+### 9.1 What
 
-**What.** Closing a window or quitting with unsaved changes does not ask; the changes, including untitled files, are kept and come back the next time the folder opens. A new setting `files.hotExit` (`on` / `off`, default `on`, as in VS Code) turns it off; when off, today's prompt stays. Today this is listed as out of scope in [DESIGN.md §2.4](DESIGN.md#24-still-out-of-scope).
+Many projects are deployed by copying files to a server: PHP sites, static sites, scripts, configuration. P6 maps the open folder to a folder on a server over SFTP, in the style of VS Code's SFTP extension:
+- **upload on save**;
+- Upload and Download of files and folders;
+- **Upload Changed Files**: every file Git reports as changed, in one step;
+- **Sync** in either direction, with a preview of what will be transferred;
+- **Diff with Remote**;
+- a **Remote Explorer** to look at the server's files, with **Open SSH in Terminal**.
 
-**Design.**
+Files are always edited locally, so Git, language servers, and search work as usual. This is file transfer, not remote development, which stays a [non-goal](DESIGN.md#13-non-goals).
 
-- **Where backups go:** `Dirs::data_dir` / `backups/<hash of the project root>/`, one file per buffer plus a small index (path or untitled id, encoding, line ending, and the file's modification time and size when the backup was made). **Never `state.json`:** `Store` rewrites the whole file on every change, and `session_set` refuses sessions over 512 KB.
-- **When:** written with a debounce (about 1 s) from `Buffer::on_changed` while hot exit is on, and once more, synchronously, on quit. A backup is deleted when its buffer is saved or reverted. Writes and deletes of one backup are applied in the order they were asked for (each takes a number when it is requested), so a delayed write that finishes late cannot replace newer text or bring back a backup that a save removed.
-- **Session:** `SessionData` in `crates/oncode-ui/src/shell.rs` skips untitled tabs today. It gains untitled entries and the backup id of each dirty tab.
-- **Close and quit:** with hot exit on, `confirm_close` writes the backups and closes without the per-tab prompt (`close_all_tabs(true)`). Closing a single tab still asks, as in VS Code.
-- **Restore:** `restore_session` opens each tab and, when a backup exists, a new `Buffer::restore(text, base_stat)` loads the backup text as a dirty buffer on top of the file. If the file changed on disk after the backup was made, the existing external-change flow asks which version to keep. With hot exit off, a folder's backups are not restored but removed, so they cannot come back with outdated content once it is turned on again.
-- **Dependency:** the last folder is **not reopened at launch** today; only a folder given on the command line is opened. Without reopening, hot exit restores nothing until the user opens the folder again. See [open questions](#10-open-questions).
+### 9.2 Where SFTP appears
 
-**Tests.** View tests: edit, close the window, reopen the folder, and the text is back and dirty; an untitled file comes back; saving deletes the backup; a file changed on disk in between triggers the conflict flow; with `files.hotExit: off` the prompt appears as before.
+The menus follow the placement of VS Code's SFTP extension (the Natizyskunk fork, v1.16.4), so people who switch find everything where they expect it.
 
-**Size.** L (M more if launch also reopens the last folders).
+**Starting.** There is **no SFTP menu in the title bar**. The one entry point before a folder is configured is **SFTP: Configure** in the command palette, which writes `.oncode/sftp.json` ([9.4](#94-configuration-and-trust)). Until that file exists, every other item below is hidden, and folders that do not use SFTP look exactly as before. The README's feature list names the command so it can be found.
 
-### 5.2 `.editorconfig`
+**Once `.oncode/sftp.json` exists** (and the folder is trusted):
 
-**What.** Projects that ship an `.editorconfig` get its indentation, line endings, charset, trailing-whitespace trimming, and final newline, per file, overriding the user's settings. Today this is listed as out of scope in [DESIGN.md §2.4](DESIGN.md#24-still-out-of-scope).
-
-**Design.**
-
-- **Parsing:** the `ec4rs` crate, in `oncode-core`. New API `editor_overrides(label, path)` that walks up from the file until `root = true` or the workspace root, cached per directory and dropped when an `.editorconfig` changes (the watcher already reports file changes).
-- **Applying**, per property:
-
-| Property | Where |
+| Place | Items |
 |---|---|
-| `indent_style`, `indent_size`, `tab_width` | `FileView::apply_settings` (per path, on top of the window's settings), and the formatting options the LSP format request sends (`crates/oncode-ui-lsp/src/lib.rs`), which today use the window's tab size |
-| `end_of_line`, `charset` | New and untitled files only. Existing files keep their detected line ending and encoding (DESIGN.md: "encoding and line endings preserved") |
-| `trim_trailing_whitespace`, `insert_final_newline` | The single "before save" step from [Phase 0](#3-phase-0-fixes-found-during-research), so they apply to every save path |
+| Explorer, right-click a **file** | Upload, Download, Diff with Remote, Reveal in Remote Explorer |
+| Explorer, right-click a **folder** | Sync Local → Remote, Sync Remote → Local, Upload Folder, Download Folder |
+| Editor, right-click ([P3](#6-phase-3-editor-context-menu)) | Submenu `SFTP ▸` Upload, Download, Diff with Remote |
+| Editor tab, right-click | Reveal in Remote Explorer |
+| **Source Control** panel | An **Upload Changed Files** button in the header of the Changes and Staged Changes groups, next to Stage All ([9.6](#96-upload-download-and-sync)) |
+| **Remote Explorer** (an SFTP icon at the bottom of the activity bar) | Refresh in the view title; a Download button on the row under the pointer; right-click a file: Open, Download, Diff with Local, Reveal in Explorer, Delete; right-click a folder: Download Folder, Delete; right-click the root: **Open SSH in Terminal** ([9.7](#97-diff-with-remote-and-remote-explorer)) |
+| **Status bar** | "SFTP: staging" with the transfer in progress; a click switches profile |
+| **Panel** | SFTP Output tab |
+| **Command palette** | Every command: Configure, Test Connection, Set Profile, Upload/Download Active File, Upload Changed Files, Sync Local → Remote, Sync Remote → Local, Diff Active File with Remote, Open SSH in Terminal, Cancel All Transfers |
 
-- **Restricted mode:** `.editorconfig` cannot choose programs or run code, so it applies in untrusted folders too.
+**Shortcut.** `Ctrl+Alt+U` runs Upload Changed Files on every platform, the extension's only binding. It is free in OnCode.
 
-**Tests.** Unit tests for the overrides lookup (nested sections, `root = true`); view tests: a Go file gets tabs and a Python file four spaces in the same project; trailing whitespace is trimmed through Save, Save All, and auto-save.
+The items in other crates' menus (Explorer, Source Control, editor, tab) are shown when the SFTP command they run is registered in the window, as the title-bar menus already do in `crates/oncode-ui/src/menubar.rs`. `oncode-ui-scm` and `oncode-ui-explorer` therefore do not depend on the SFTP crate.
 
-**Size.** M.
+### 9.3 Connection
 
-### 5.3 Change end of line and encoding
+**Design.**
 
-**What.** Clicking the line-ending or encoding item in the status bar, or the commands `editor.changeEol` and `editor.changeEncoding`, chooses LF or CRLF, and "Reopen with Encoding" or "Save with Encoding". Today the status bar only shows them.
+- New backend crate `oncode-sftp` (no UI) with the `russh-sftp` 4 dependency (Apache-2.0). Its `SftpSession::new` accepts any `AsyncRead + AsyncWrite + Unpin + Send + 'static` stream and needs only tokio. It does not need its own SSH implementation.
+- **The SSH connection is the system `ssh`, as for Git.** A session is a child process started with the options OpenSSH's own `sftp` uses:
 
-**Design.** A quick pick from the status bar items in `editor/mod.rs`; the line ending and encoding are already stored on the `Buffer` and converted back when writing (`crates/oncode-workspace/src/fs.rs`), so this only changes the stored values and marks the buffer dirty. Reopen with an encoding reads the file again.
+  ```
+  ssh -oForwardX11=no -oPermitLocalCommand=no -oClearAllForwardings=yes
+      -oRemoteCommand=none -oRequestTTY=no -oForwardAgent=no
+      [-p port] [-l user] [-i identityFile] -s -- <host> sftp
+  ```
 
-**Size.** S.
+  `RemoteCommand=none` and `RequestTTY=no` keep a `~/.ssh/config` entry from breaking the protocol.
+- The environment is the one git commands get in `crates/oncode-git/src/runner.rs`:
+  - `SSH_ASKPASS` = `oncode-helper`;
+  - `SSH_ASKPASS_REQUIRE=force`;
+  - `ONCODE_IPC_ENDPOINT` and `ONCODE_IPC_TOKEN`, from the same `HelperServer::register(OpContext)`.
+
+  So the host key confirmation, the key passphrase, and the password become the dialogs OnCode already shows for Git (`classify_prompt`, `PromptKind::{Confirm, Secret}`). `~/.ssh/config` aliases, ssh-agent, ProxyJump, `known_hosts`, and hardware keys work exactly as they do for `git push`.
+- The child's stdout and stdin are joined into one stream (`tokio::io::join`) and handed to `SftpSession::new`. Its stderr goes to the SFTP Output panel ([9.8](#98-output-status-bar-and-errors)).
+- **Why not a pure-Rust SSH client.**
+  - The behavior is the same as for Git, with the same config, agent, and known hosts.
+  - The dialogs are already built and tested against a real `sshd`.
+  - There is no crypto stack to maintain or update.
+
+  The cost is that `ssh` must be on `PATH`. macOS and Linux have it; Windows 10 and later ship OpenSSH, and Git for Windows brings its own. Without it, connecting fails with a clear message. An optional user-only setting `sftp.sshPath` points to another `ssh`.
+- **Session lifecycle.**
+  - One session per folder and profile.
+  - Requests run concurrently on it; folder transfers move at most 4 files at a time.
+  - It is closed after 10 minutes without use and when the folder closes.
+  - When the child has exited (network change, server restart), the next operation reconnects transparently.
+- **Remembered passwords (opt-in).** The password dialog of an SFTP connection gets a "Remember in the system keychain" checkbox.
+  - The password is stored with the `keyring` crate, already used for forge tokens (`crates/oncode-forge/src/store.rs`), under `user@host`.
+  - `OpContext` gains an optional keychain key. When it is set, a `Secret` prompt ending in `'s password:` is answered from the keychain before any dialog.
+  - If the server rejects it (ssh asks again), the dialog appears and offers to replace the stored password.
+  - Passwords never go into files.
+
+```mermaid
+sequenceDiagram
+    participant UI as OnCode window
+    participant Core as oncode-sftp
+    participant SSH as ssh (system)
+    participant Helper as oncode-helper
+    participant Server as SSH server
+    UI->>Core: first SFTP operation for this folder and profile
+    Core->>Core: HelperServer.register(OpContext) returns a token
+    Core->>SSH: spawn ssh -s -- host sftp with SSH_ASKPASS set
+    SSH->>Server: connect and exchange keys
+    alt host key not in known_hosts
+        SSH->>Helper: Are you sure you want to continue connecting?
+        Helper->>Core: prompt over the local socket
+        Core->>UI: confirm dialog with the fingerprint
+        UI-->>Core: Yes
+        Core-->>Helper: yes
+        Helper-->>SSH: yes, ssh records the key
+    end
+    SSH->>Server: authenticate with agent, key, or password
+    opt passphrase or password needed
+        SSH->>Helper: passphrase or password prompt
+        Helper->>Core: prompt
+        Core->>Core: answer from the keychain if remembered
+        Core->>UI: secret dialog otherwise
+        Core-->>Helper: answer
+        Helper-->>SSH: answer
+    end
+    Server-->>SSH: sftp subsystem running
+    Core->>SSH: SFTP requests on stdin and stdout
+    Core-->>UI: session ready
+```
+
+### 9.4 Configuration and trust
+
+**Design.**
+
+- `.oncode/sftp.json` in the folder. It is read only in trusted folders. Command `sftp.configure` "SFTP: Configure" writes a template and opens it:
+
+  ```json
+  {
+    "defaultProfile": "staging",
+    "profiles": {
+      "staging": {
+        "host": "staging.example.com",
+        "port": 22,
+        "username": "deploy",
+        "remotePath": "/var/www/app",
+        "uploadOnSave": true
+      },
+      "production": {
+        "host": "prod",
+        "remotePath": "/srv/app",
+        "uploadOnSave": false
+      }
+    },
+    "ignore": [".git", ".oncode", "node_modules"],
+    "useGitignore": true
+  }
+  ```
+
+- Fields:
+
+  | Field | Meaning |
+  |---|---|
+  | `host` | A host name, or an alias from `~/.ssh/config` (`"prod"` above) |
+  | `port`, `username`, `identityFile` | Optional; when left out, `ssh` takes them from its config |
+  | `remotePath` | Absolute path on the server |
+  | `localPath` | Subfolder that is mapped; defaults to the folder itself |
+  | `uploadOnSave` | Upload a file every time it is saved |
+  | `ignore` | Globs never transferred (`globset`) |
+  | `useGitignore` | Skip files ignored by Git (`ignore` crate) |
+
+  A `password` field is refused, with a message that points to the keychain option. Unknown or invalid fields are reported as a problem, like a broken `settings.json` (`take_settings_problem`).
+- **Trust per destination.** The first transfer to a given `user@host:remotePath` from this folder asks: "Upload files of this folder to deploy@staging.example.com:/var/www/app?" (Allow / Deny). The answer is remembered in `state.json`. Folder trust alone is not enough: a cloned repository could ship an `sftp.json` with `uploadOnSave` pointing at a server its author controls, and every save would upload the code there.
+- `sftp.testConnection` "SFTP: Test Connection" connects, resolves `remotePath` (`canonicalize`), and reports success or the exact `ssh` error.
+
+### 9.5 Upload on save
+
+**Design.**
+
+- Triggered by `BufferEvent::Saved`, after the save pipeline (Format on Save and `.editorconfig`), so the uploaded text is the saved text.
+- The file is written as `<name>.oncode-tmp` next to the target, then moved over it with `posix_rename` (or remove and rename where the server lacks it). A reader on the server never sees half a file. An existing file keeps its permissions.
+- **The remote-changed check.** After every transfer, a cache in the data directory (one file per folder and profile) stores the remote file's modification time and size. Before an upload, the remote file is checked. If it changed since the last transfer (someone else deployed, or it was edited on the server), OnCode asks **Overwrite / Compare / Cancel** instead of silently replacing it. A file with no cache entry is uploaded without asking.
+
+```mermaid
+flowchart TD
+    A["File saved"] --> B{"Profile has uploadOnSave?"}
+    B -- no --> Z["Nothing to do"]
+    B -- yes --> C{"Inside localPath and not ignored?"}
+    C -- no --> Z
+    C -- yes --> D{"Destination allowed for this folder?"}
+    D -- "not asked yet" --> E["Ask: upload files of this folder to user@host:path?"]
+    E -- Deny --> Z
+    E -- Allow --> F["Check the remote file"]
+    D -- yes --> F
+    F --> G{"Changed since the last transfer?"}
+    G -- yes --> H["Ask: Overwrite, Compare, or Cancel"]
+    H -- Cancel --> Z
+    H -- Compare --> I["Diff with Remote"]
+    H -- Overwrite --> J["Write name.oncode-tmp, then rename over the file"]
+    G -- no --> J
+    J --> K{"Succeeded?"}
+    K -- yes --> L["Remember remote time and size, status bar shows done"]
+    K -- no --> M["Toast with Retry and an entry in SFTP Output"]
+```
+
+### 9.6 Upload, download, and sync
+
+**Design.**
+
+- **Upload / Download** of a file or folder:
+  - from the Explorer's context menu, the command palette (active file), and [P3](#6-phase-3-editor-context-menu)'s editor menu (the SFTP submenu);
+  - commands `sftp.upload`, `sftp.download`, `sftp.uploadFolder`, `sftp.downloadFolder`.
+- Folders are walked with the `ignore` crate (the `ignore` globs, plus `.gitignore` when `useGitignore` is on), as project search does. A progress notification has Cancel; a summary toast follows: "Uploaded 12 files, skipped 3".
+- A download over a file that is open with unsaved changes goes through the existing external-change conflict flow. Unsaved work is never overwritten silently.
+- **Upload Changed Files** (`sftp.uploadChangedFiles`, `Ctrl+Alt+U`) uploads what Git says changed, which is usually exactly what a deploy needs after a piece of work.
+  - The files come from the repository's status snapshot (`oncode_ui::repos`): modified, added, renamed, and untracked files, in both the working tree and the index, inside `localPath` and not ignored.
+  - A short confirmation lists them: "Upload 5 changed files to staging?".
+  - Files deleted locally are listed separately. They are removed from the server only when "Also delete 1 file deleted locally" is ticked, which is off by default.
+  - It goes through the same queue, destination trust, and remote-changed check as every upload.
+  - It runs from the Upload button in the Source Control group headers (next to Stage All in `crates/oncode-ui-scm/src/view.rs`), the command palette, and its shortcut. Outside a Git repository it is disabled.
+- **Sync** (`sftp.syncLocalToRemote`, `sftp.syncRemoteToLocal`):
+  - it first computes a plan, a pure function over the two listings: new files, changed files (by size and modification time), unchanged files, and files only on the target;
+  - a preview tab shows the plan; nothing is transferred until **Sync** is pressed;
+  - deleting files that exist only on the target is off by default and needs an explicit checkbox.
+
+```
+┌ Sync: Local → staging (deploy@staging.example.com:/var/www/app) ────────────┐
+│ 14 to upload · 211 unchanged (hidden) · 2 only on the server                │
+│                                                                             │
+│ [x] Upload  src/index.php          new                                      │
+│ [x] Upload  src/lib/db.php         changed   8.4 KB → 8.6 KB                │
+│ [x] Upload  public/app.css         changed   12 KB → 13 KB                  │
+│     …                                                                       │
+│ [ ] Delete  cache/old.tmp          only on the server                       │
+│                                                                             │
+│ [ ] Also delete files missing from the source       [Cancel]  [Sync 14]     │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+```mermaid
+sequenceDiagram
+    actor User
+    participant Tab as Sync preview tab
+    participant Core as oncode-sftp
+    participant Server as SSH server
+    User->>Tab: SFTP Sync Local to Remote
+    Tab->>Core: plan for this folder, profile, and direction
+    Core->>Core: walk the local folder with the ignore rules
+    Core->>Server: list remotePath recursively
+    Server-->>Core: names, sizes, and times
+    Core-->>Tab: new, changed, unchanged, only on the server
+    User->>Tab: untick files, then Sync
+    Tab->>Core: run the plan
+    loop at most 4 files at a time
+        Core->>Server: write a temporary file, then rename
+        Core-->>Tab: progress
+    end
+    Core-->>Tab: summary of done, skipped, and failed
+```
+
+### 9.7 Diff with Remote and Remote Explorer
+
+**Design.**
+
+- **Diff with Remote** (`sftp.diffWithRemote`) downloads the server's copy to a temporary file and opens a diff: server on the left, local on the right.
+  - The diff view today only loads git sources (`DiffSource` in `crates/oncode-git/src/model.rs`).
+  - `oncode-ui-diff` gets a second kind of input, a pair of texts with labels, shown by the same `DiffView` without stage actions.
+  - Compare in the remote-changed dialog opens the same diff.
+- **Remote Explorer.**
+  - A `SidebarView` with id `sftp`, order 70, registered only when the folder has an `sftp.json`.
+  - A profile switcher sits at the top.
+  - Directories are listed lazily (`read_dir`) in a `uniform_list` tree.
+  - Actions: **Download** (also a button on the row under the pointer); **Open** (downloads to the mapped local path and opens it; for a file outside the mapping, a read-only temporary view); **Diff with Local**; **Reveal in Explorer**; **Delete** (with a confirmation); **Refresh**.
+  - **Reveal in Remote Explorer** (`sftp.revealInRemoteExplorer`), from the Explorer and the editor tab menu, goes the other way: it opens the view at the server path of a local file.
+- **Open SSH in Terminal** (`sftp.openSshInTerminal`), on the Remote Explorer's root and in the command palette.
+  - It opens a new integrated terminal running the user's own `ssh` with the profile's host, port, user, and key: `ssh -t [options] <host> "cd '<remotePath>' && exec \$SHELL -l"`. The path is quoted for the remote shell.
+  - The terminal handles the password and host key prompts itself, so no askpass is involved.
+  - `TerminalPanel` gains a way to start a session with its own program, arguments, and title. `SpawnOptions` in `crates/oncode-terminal/src/manager.rs` already has `shell`, `args`, and `cwd`.
+  - OnCode runs nothing on the server by itself: this is the same as typing `ssh` in a terminal.
+
+```
+SFTP                     [staging ▾]   ⟳
+▾ /var/www/app             ┌ Open SSH in Terminal ┐  ← right-click on the root
+  ▸ public                 └──────────────────────┘
+  ▾ src
+      index.php          2.1 KB   Dec 2 14:05   ⤓   ← Download button on the row under the pointer
+    ▸ lib
+    .htaccess            312 B    Nov 30 09:12
+```
+
+### 9.8 Output, status bar, and errors
+
+- **SFTP Output** panel (`Workbench::register_panel`, like Git Output in `crates/oncode-ui-scm/src/output.rs`): one entry per operation, with time, profile, action, path, result, and what `ssh` printed on stderr.
+- **Status bar item** (`StatusItem`) "SFTP: staging". It shows `↑ index.php` while uploading, then a check mark or an error mark. Clicking it opens a quick pick to switch profile.
+- Errors name the cause, and every failed transfer can be retried from its toast:
+  - permission denied on the server;
+  - `remotePath` missing;
+  - host key changed (from `ssh`: never accepted silently);
+  - `ssh` not found.
+
+### 9.9 Limits
+
+- SFTP only: no FTP or FTPS.
+- OnCode runs no commands on the server (Open SSH in Terminal only starts the user's `ssh` in a terminal), and there are no editable buffers for files that live only on the server (that would be remote development).
+- No automatic two-way sync, and no upload when files change outside the editor. `uploadOnChange` is [later](#10-later).
+- Symbolic links are skipped, with a note in the output.
+
+### 9.10 Tests and screenshots
+
+**Tests.**
+- Unit tests:
+  - parsing `sftp.json`, including its error messages and a refused `password`;
+  - the ignore rules;
+  - the sync plan, with fake listings in both directions and with and without deletes;
+  - the remote-changed check.
+- Backend tests against the private `sshd` of `crates/oncode-ui-scm/tests/ssh.rs`, with `Subsystem sftp internal-sftp` added to its config. They are skipped on Windows and where `sshd` is missing, like the existing SSH tests. They cover:
+  - connect through the askpass dialogs (host key, then key passphrase);
+  - an atomic upload, download, and listing;
+  - a reconnect after the `ssh` child is killed.
+- View tests:
+  - saving a file uploads it;
+  - the destination prompt appears once;
+  - the Explorer, editor, and Source Control show the SFTP items only once `sftp.json` exists;
+  - Upload Changed Files uploads the modified and untracked files, and deletes a locally deleted file only when ticked;
+  - the Remote Explorer lists the server folder;
+  - Open SSH in Terminal starts a session with the expected program and arguments;
+  - the sync preview transfers exactly the ticked files.
+
+**Screenshots.** When P6 is implemented, the flow is also checked in the running app. It runs under Xvfb with `ONCODE_DEV_SCRIPT` (`app/src/dev.rs`) against a local `sshd`, with one screenshot per step:
+1. Configure;
+2. Test Connection;
+3. save, then the upload in the status bar;
+4. the destination prompt;
+5. Upload Changed Files from Source Control;
+6. the Sync preview;
+7. Diff with Remote;
+8. the Remote Explorer and its menus;
+9. Open SSH in Terminal.
+
+### 9.11 Size and split
+
+**L** in total, in two parts that can ship separately:
+
+| Part | Contents | Size |
+|---|---|---|
+| **6a** | Backend crate and sessions, configuration and destination trust, upload on save with the remote-changed check, Upload/Download, Upload Changed Files, the menu items of [9.2](#92-where-sftp-appears), SFTP Output, status bar item | M–L |
+| **6b** | Sync with preview, Diff with Remote (new text input in the diff view), Remote Explorer with Reveal in Remote Explorer, Open SSH in Terminal | M–L |
 
 ---
 
-## 6. Phase 3: Git
+## 10. Later
 
-### 6.1 Graph search by hash, author, and date
+Candidates after v0.4, without a design yet.
 
-**What.** The graph search box finds commits by message today (`--grep`, case-insensitive, literal). It also finds a commit by hash, and new filter controls choose an author and a date range.
-
-**Design.**
-
-- **Author and dates:** `LogQuery` already has `author`, `since`, and `until`, and `log_args` already turns them into arguments (`crates/oncode-git/src/model.rs`, `log.rs`), but `GraphTab::reload` passes an empty author and no dates. Add an author field and a date dropdown (Any time, Last 7 days, Last 30 days, Last year, Custom… where custom takes git's own date text such as `2 weeks ago`). gpui-component 0.10 has no date picker.
-- **Hash:** when the input is 4–40 hex characters, resolve it with `rev_parse` (in `crates/oncode-git/src/ops.rs`; it needs a core API) and reveal it with the existing `GraphTab::reveal`, which loads pages until the commit appears. On very large repositories, cap the pages loaded while hunting and offer to open the commit's details directly when the cap is reached. If the input is not a commit, fall back to the message search.
-- The unused helpers `scope_label` and `scope_exists` in `crates/oncode-ui-graph/src/query.rs` are either used by this work or deleted.
-
-**Tests.** View tests: hash search reveals and selects an old commit; author and date filters narrow the rows.
-
-**Size.** S.
-
-### 6.2 Line history
-
-**What.** Select lines in the editor, then **Git: Show Line History** (command palette, or the editor's right-click menu) lists only the commits that changed those lines (`git log -L`).
-
-**Design.**
-
-- **Query:** `lines: Option<(u32, u32)>` in `LogQuery`, counted in `is_filtered`. In `log_args`, emit `-L <start>,<end>:<path>` with `--no-patch` instead of `--follow` and the path, starting from HEAD only. Check that `--no-patch` suppresses the `-L` patch on the minimum Git version (2.40, `MIN_GIT_VERSION` in `runner.rs`).
-- **Command:** `git.lineHistory` reads the selection (`selected_range`, converted to lines) and opens a history tab like `open_file_history` in `crates/oncode-ui-graph/src/lib.rs`, with the range in the tab id (`lineHistory:{root}:{path}:{start}-{end}`).
-- **Dirty buffers:** `-L` counts lines in HEAD. When the buffer has unsaved or uncommitted changes, map buffer lines to HEAD lines with `LineDiff` (`crates/oncode-ui-diff/src/lines.rs`); `ChangeMarkers` already keeps the base text.
-- **Right-click menu:** the editor's `EditorState::on_context_menu` hook is unused today. It hosts "Show Line History", and later "Toggle Blame" and the multi-cursor commands.
-- **Viewing a commit:** reuses the commit details and per-file diff that file history already uses, scrolled to the range.
-
-**Tests.** Backend test against real git (a file with three commits, only two touching the selected lines); view test from selection to the tab.
-
-**Size.** M.
-
-### 6.3 Bisect
-
-**What.** From the graph's commit menu, **Start Bisect** (with this commit as bad and a chosen commit as good). While bisecting, the Source Control panel shows a banner like the merge and rebase banners, with **Good**, **Bad**, **Skip**, and **Reset** buttons, the number of steps left, and finally the first bad commit with a button to show it in the graph. The graph labels the commits already marked good and bad. Today this is listed as out of scope in [DESIGN.md §2.4](DESIGN.md#24-still-out-of-scope).
-
-**Design.**
-
-- **Backend:** ops `bisect_start`, `bisect_mark(good | bad | skip)`, and `bisect_reset` in `crates/oncode-git/src/ops.rs`, built with `Cmd` and `.write()` like `cherry_pick`. Parse stdout for "Bisecting: N revisions left" and "is the first bad commit" and return them; they also go to Git Output (needs the [Phase 0](#3-phase-0-fixes-found-during-research) stdout fix).
-- **State:** `Operation::Bisect` in `detect_operation` (`crates/oncode-git/src/status.rs`), from `BISECT_START` (which holds the original branch), checked after the rebase and merge checks because a bisect can contain a cherry-pick. `RefKind::Bisect` in `parse_refs` (`log.rs`) for `refs/bisect/*`, which is dropped today. The watcher's operation markers (`crates/oncode-workspace/src/watcher.rs`) gain the `BISECT_*` files.
-- **UI:** the banner extends `render_operation` and `operation_text` in `crates/oncode-ui-scm`; `git.abort` maps to reset. Menu items in `commit_menu` (`crates/oncode-ui-graph/src/menus.rs`): Start Bisect, Mark Good, Mark Bad, Skip, enabled according to `snapshot.operation`. Commands `git.bisectStart`, `git.bisectGood`, `git.bisectBad`, `git.bisectSkip`, `git.bisectReset`.
-- Every `match` on `Operation` (the SCM logic and `Repo::operation`) gets the new variant.
-
-**Tests.** Backend test against real git with a known first bad commit; view test from Start to the result banner, and Reset returning to the original branch.
-
-**Size.** M.
-
-### 6.4 Blame column
-
-**What.** **Git: Toggle Blame** shows a column to the left of the line numbers with the author, date, and commit summary of every line, grouped so a run of lines from one commit shows its text once. Clicking an entry opens the commit. Today blame is shown only for the cursor line ([DESIGN.md §15.4](DESIGN.md#154-different-from-v02-or-not-yet-done)).
-
-**Design.**
-
-- **No new Git work:** `ChangeMarkers` (`crates/oncode-ui-diff/src/markers.rs`) already loads whole-file blame for inline blame and reloads it 600 ms after edits.
-- **Drawing:** the component's gutter decorations are color bars without text, and it has no inlay or block API. The column is a sibling element to the left of the `Editor` in `FileView`, the same width for the whole file, with each visible row placed by `bounds_for_range` (which handles soft wrap and folds) using the same canvas pattern as `line_hint_layer`. It scrolls with the editor because it is laid out from the editor's own positions on every frame.
-- `git.toggleBlame` switches between the column and today's status-bar-only mode; the setting is remembered per window.
-
-**Tests.** View test: the column shows one entry per run of lines and updates after an edit; clicking opens the commit.
-
-**Size.** M–L.
-
-### 6.5 Drag a branch onto a branch
-
-**What.** In the graph, drag a branch label (from the sidebar or a commit row) onto another branch; a small menu offers **Merge X into Y** and **Rebase X onto Y**. Today this is listed as out of scope in [DESIGN.md §2.4](DESIGN.md#24-still-out-of-scope).
-
-**Design.** A `DraggedRef { name, kind }` payload with `on_drag` on the sidebar items and the row badges (the badges need element ids), and `drag_over` plus `on_drop` on the drop targets, following `DraggedTab` and `TabDragPreview` in `crates/oncode-ui/src/workbench.rs`. Merge and rebase act on the current branch (`GitAction::Merge`, `RebaseOnto`), so when Y is not checked out the menu says it will switch to Y first, and the switch goes through the normal checkout path, which already refuses or asks when there are local changes.
-
-**Tests.** View test: drag `feature` onto `main`, choose Merge, and `main` gains the merge commit.
-
-**Size.** M.
-
-### 6.6 Drag to reorder in interactive rebase
-
-**What.** Rows in the interactive rebase dialog can be dragged to a new position. The up and down buttons stay for keyboard use. Today reordering uses only the buttons ([DESIGN.md §15.4](DESIGN.md#154-different-from-v02-or-not-yet-done)).
-
-**Design.** Each row already has an id (`rebase-item-{index}` in `crates/oncode-ui-graph/src/rebase_dialog.rs`). Add `on_drag` with a row index payload, `drag_over` for the drop highlight, and `on_drop` calling `rebase_plan::move_item(from, to)`, like `TabDrop::Before` for tabs.
-
-**Size.** S.
-
-### 6.7 Small Git extras
-
-Found during research; each is S unless noted.
-
-- **Sign commits with GPG/SSH:** the backend already has `CommitOptions.gpg_sign` (adds `-S`), but the commit box never sets it; add a checkbox next to Signed-off-by. A signing program that asks for a passphrase in the terminal cannot work (Git runs with no terminal), so the checkbox's tooltip says a GUI pinentry or agent is needed. Showing signature status in the graph (`%G?`) is a separate, later item.
-- **Git LFS files in diffs:** blobs are read with `cat-file blob`, so an LFS file's diff shows the pointer text. Read with `--filters` (or `--textconv`) so the real content is compared (`crates/oncode-git/src/content.rs`).
-- **Compare a branch with the current branch:** a branch menu item that diffs merge-base..branch, using the unused `git_merge_base` core API, plus the ahead/behind commit lists. M.
+| Item | Note |
+|---|---|
+| Snippets in completion | The client tells servers `snippetSupport: false` (`crates/oncode-lsp/src/capabilities.rs`), so completing a function inserts no argument placeholders. Tab stops would have to be handled by OnCode |
+| Document highlight | Mark every use of the symbol under the cursor (`textDocument/documentHighlight`) |
+| Inlay hints | Types and parameter names drawn inside the line; needs text drawn between characters, which the editor component has no hook for |
+| Task runner | Pick a script (npm, cargo, make) and run it in a terminal |
+| CI status in the status bar | The checks of the current branch's last commit; the PR tab already fetches checks |
+| Issues | List GitHub/GitLab issues; complete `#123` in commit messages |
+| Signature status in the Graph | Show whether a commit's signature is verified |
+| Stage, unstage, or revert selected lines from the editor | The diff tab can already do this; registered as commands, they appear in [P3](#6-phase-3-editor-context-menu)'s Git submenu without further work |
+| Multi-line review comments | GitHub `start_line` / GitLab `line_range` |
+| Gitea and Bitbucket links | More URL patterns in [P2](#5-phase-2-open-on-remote-and-copy-permalink)'s builder |
+| SFTP `uploadOnChange` | Upload files changed outside the editor (build output), through the file watcher |
+| More SFTP commands from VS Code's extension | Sync Both Directions, Upload To All Profiles, Force Upload / Force Download (skip the remote-changed check), Create File / Create Folder on the server. Each is small, but the first three make overwriting the wrong copy easier, so they wait until the basic flows have been used |
+| Comment toggling inside embedded languages; a tree-sitter outline | Upgrades noted in the [v0.3 roadmap](archive/ROADMAP-v0.3.md#9-not-planned-or-needs-the-project-owner); the tree-sitter outline would also give [P5](#8-phase-5-breadcrumbs-and-outline) exact ranges without a language server |
 
 ---
 
-## 7. Phase 4: Pull Requests
-
-### 7.1 Changed files and diff in the PR tab
-
-**What.** The PR tab lists the commits and changed files and opens their diff. **This is a v0.2 parity gap:** the v0.2 design lists "commit list, and changed files ... displayed with the same diff viewer" ([archive §7.6](archive/DESIGN-v0.2-tauri.md#76-github-and-gitlab-integration)), but the native tab shows only the counts. Helpers for it are still in `crates/oncode-ui-forge/src/logic.rs`, unused (`change_letter`, `base_ref_for`).
-
-**Design.** Fetch the PR head without switching branches, into a hidden ref (reusing the refspec that `forge_pr_checkout` in `crates/oncode-core/src/api/forge.rs` uses: `refs/pull/<n>/head` or `refs/merge-requests/<n>/head`). Diff merge-base..head locally with `git_merge_base` and `git_diff_files`, and open diffs with `DiffSource::Range`, as the graph's compare view does (`crates/oncode-ui-graph/src/graph_tab.rs`). Local diffing avoids the forges' truncated `patch` fields and works the same for GitHub and GitLab. Requires a trusted folder (it runs `git fetch`).
-
-**Tests.** UI test against the existing smart-HTTP test server plus wiremock for the API.
-
-**Size.** M.
-
-### 7.2 Merge from the app
-
-**What.** A **Merge** section in the PR tab: method (merge commit, squash, rebase, limited to what the repository allows), title and message for squash and merge commits, "delete branch after merge", and the current state (ready, checks failing, conflicts, behind, draft, still computing). A confirmation dialog, then merge, then the tab and list refresh. Today this is listed as out of scope in [DESIGN.md §2.4](DESIGN.md#24-still-out-of-scope).
-
-**Design.**
-
-- `crates/oncode-forge/src/http.rs` has only `get` and `post`; add `put`. Map 405 ([Phase 0](#3-phase-0-fixes-found-during-research)).
-- A `MergeState { mergeable, state, allowed_methods }` in `model.rs`. GitHub: `mergeable` and `mergeable_state` from the pull, `allow_merge_commit`, `allow_squash_merge`, and `allow_rebase_merge` from the repository. GitLab: `detailed_merge_status`, and the project's `merge_method` and `squash_option`.
-- `merge_pull_request(repo, number, MergeInput { method, sha, title, message, delete_branch })` on the `ForgeProvider` trait (`provider.rs`). GitHub: `PUT /repos/{owner}/{repo}/pulls/{n}/merge`, then delete the branch if asked. GitLab: `PUT /projects/:id/merge_requests/:iid/merge` with `squash`, `sha`, and `should_remove_source_branch`. Passing `sha` makes the merge fail if someone pushed in the meantime.
-- Both forges compute mergeability lazily; while it is `null` the tab polls a few times.
-- **Scopes:** the current scopes (`repo` on GitHub, `api` on GitLab) cover merging; no new login is needed. Not yet verified: whether GitHub requires the `workflow` scope to merge a PR that changes `.github/workflows/`. If it does, the error message says so.
-
-**Tests.** Provider tests with wiremock for both forges (success, 405 not mergeable, 409 head changed); a UI test for the dialog.
-
-**Size.** M.
-
-### 7.3 Inline review comments
-
-**What.** In the PR's diff ([7.1](#71-changed-files-and-diff-in-the-pr-tab)), existing review comments appear under the lines they belong to; selecting lines opens a comment box; comments collect in a pending review that is submitted as **Comment**, **Approve**, or **Request changes**. Comments whose lines no longer exist are listed separately as outdated. Today this is listed as out of scope in [DESIGN.md §2.4](DESIGN.md#24-still-out-of-scope).
-
-**Design.**
-
-- **The diff component already has what the UI needs:** `DiffAnnotation::line` renders content under a source line (OnCode already uses it for the per-change action bars in `crates/oncode-ui-diff/src/diff_tab.rs`), gutter markers, multi-file patches, and a line-range selection event (`DiffEvent::SelectionEnded`).
-- **Reading:** GitHub `GET /pulls/{n}/comments` (`path`, `line`, `side`, `start_line`, `in_reply_to_id`) and the reviews list, which needs `GhReview` to keep `state` and `body` (it keeps only `user` today). GitLab `GET /merge_requests/:iid/discussions` (`position.new_line` / `old_line`, `new_path` / `old_path`), which needs the MR's `diff_refs`.
-- **Writing:** GitHub `POST /pulls/{n}/reviews` with `commit_id`, `comments[]`, and `event`. GitLab draft notes plus bulk publish, and `POST /approve`.
-- Replies to a thread, and resolving threads, are part of this item; editing and deleting comments are not.
-
-**Tests.** Provider tests with wiremock for each endpoint; a UI test that adds two comments and submits an approval.
-
-**Size.** L.
-
----
-
-## 8. Phase 5: Terminal
-
-### 8.1 Mouse reporting
-
-**What.** TUI programs that ask for the mouse (htop, lazygit, vim and neovim with `mouse=a`, tmux) receive clicks, drags, and motion. Holding Shift keeps selecting text locally, as in other terminals. Today only the scroll wheel is reported ([DESIGN.md §15.4](DESIGN.md#154-different-from-v02-or-not-yet-done)).
-
-**Design.** The encoder already exists and is tested: `mouse_report` in `crates/oncode-ui-terminal/src/mouse.rs` encodes press, release, and motion in normal, UTF-8, and SGR forms, and `on_scroll` in `view.rs` already reads the terminal's mouse mode for the wheel. What is missing is in `on_mouse_down`, `on_mouse_move`, and mouse-up in `view.rs`: when the program enabled mouse mode and Shift is not held, map the position to a cell and report press and release (`MOUSE_REPORT_CLICK`), motion with a button held (`MOUSE_DRAG`), or all motion (`MOUSE_MOTION`), sending each cell once. Bind the middle and right buttons too. Ctrl+click on a link still opens it. Focus in/out reporting (`FOCUS_IN_OUT`) is added at the same time.
-
-**Tests.** Feed `ESC[?1000h ESC[?1006h` through the emulator, click, and check the bytes written to the PTY; Shift+drag selects instead.
-
-**Size.** S.
-
-### 8.2 IME
-
-**What.** Input methods for Chinese, Japanese, Korean, and others work in the terminal: the composition (preedit) text is shown underlined at the cursor, and the candidate window appears next to it. Today text comes only from `key_char` ([DESIGN.md §15.4](DESIGN.md#154-different-from-v02-or-not-yet-done)).
-
-**Design.** Implement GPUI's `EntityInputHandler` for `TerminalSession`, with a `preedit: Option<String>` field: committed text is written to the PTY (and clears the selection and scroll position, like typing); marked text is stored and drawn; `bounds_for_range` returns the cursor cell, so the candidate window is placed there. Register it with `window.handle_input` in the terminal's paint closure, as gpui-base's editor does in its element. `on_key_down` stops writing `key_char` for plain text and stops consuming those events, so GPUI routes them to the handler. Control keys and app shortcuts keep going through `key_to_bytes`.
-
-**Tests.** gpui-kit's test helpers (`compose_text`, `commit_text`, `unmark_text`) for composition; existing typing tests keep working because `TestWindow::input` dispatches through the same path.
-
-**Size.** M.
-
-### 8.3 Inline find bar
-
-**What.** `Ctrl+F` in the terminal opens a find bar at the top right of the terminal instead of a dialog: incremental search, case, regex, and whole-word toggles, "3 of 17", all matches highlighted, Enter / Shift+Enter / F3 for next and previous, Escape to close and return focus.
-
-**Design.** A find-bar element owned by the session, overlaid on the grid. Matches come from alacritty's `RegexIter`, capped (scrollback is 10,000 lines), and are drawn from a new `matches` list beside `selections` in the grid frame. New output invalidates the matches. gpui-component's editor `SearchPanel` is `pub(super)`, so its layout is copied, not reused. Replaces `TerminalSession::find`, which uses `prompt_text` today.
-
-**Size.** M.
-
----
-
-## 9. Not Planned, or Needs the Project Owner
+## 11. Not Planned, or Needs the Project Owner
 
 | Item | Why |
 |---|---|
-| **Automatic updates** | Nothing exists today: no update check, manifest, or signing key, and the release workflow publishes a draft. It needs a signing key owned by the project, a step that publishes the manifest after the draft is released, and per-format handling (a `.deb` in `/usr/bin` cannot replace itself without root, so it would only notify). Size L once the key exists |
+| **Installing updates automatically** | [P1](#4-phase-1-new-version-notification) only notifies. Installing needs a signing key owned by the project, a manifest published after each release, and per-format handling. Size L once the key exists |
 | **Code signing and notarization** | Need certificates owned by the project (Apple Developer ID, a Windows code-signing certificate) |
-| **Editable diff view** | Stays out, as decided in [DESIGN.md §2.3](DESIGN.md#23-intentional-differences-from-v02); "Open File" covers it |
-| **Comment toggling inside embedded languages**, tree-sitter outline, signature status in the graph | Later upgrades of items in this document, noted in their sections |
-| **Extension marketplace, debugger, remote development, notebooks, settings sync, AI assistant in the editor** | Non-goals, unchanged ([DESIGN.md §1.3](DESIGN.md#13-non-goals)) |
+| **Editable diff view** | Stays out, as decided in [DESIGN.md §2.3](DESIGN.md#23-intentional-differences-from-v02) |
+| **Extension marketplace, debugger, remote development, notebooks, settings sync, AI assistant in the editor** | Non-goals, unchanged ([DESIGN.md §1.3](DESIGN.md#13-non-goals)). SFTP sync ([P6](#9-phase-6-sftp-sync-and-deploy)) is file transfer of a local folder, not remote development |
 
 ---
 
-## 10. Open Questions
+## 12. Open Questions
 
-Decisions for the project owner. Each has a recommendation; the designs above assume it, and the implementation followed the recommendations (all of them can be changed in Settings, except the Linux keys, which can be rebound in `keybindings.json`).
+Decisions for the project owner. Each has a recommendation, and the designs above assume it.
 
 | Question | Recommendation |
 |---|---|
-| Should OnCode reopen the last folder(s) at launch when started without a path? Hot exit restores nothing without it | Yes: a new setting `window.restoreFolders` (`last` / `none`), default `last`, as VS Code does |
-| Hot exit on by default? | Yes (`files.hotExit: on`), as in VS Code |
-| Copy lines on Linux: VS Code's `Ctrl+Shift+Alt+↑/↓`, or take `Shift+Alt+↑/↓` from add-cursor? | VS Code's keys; nothing conflicts and switchers keep their habits |
-| Patch gpui-base to read and set all selections, or accept "first selection only" for toggle comment and similar commands? | Accept it for now; patch only when a feature is blocked, since a patched crate has to be carried through every gpui-kit upgrade |
-| Do the target releases in [section 1](#1-summary) fit the release plan? | P0–P2 in v0.3, P3 in v0.4, P4–P5 in v0.5 |
+| Should the update check be on by default? | Yes, at most once a day. It sends one request to api.github.com with no identifier, and `workbench.checkForUpdates` turns it off |
+| What should the `.deb` `Maintainer:` field say? | The owner decides (a name and address, or a project contact). Until then it stays empty |
+| Rename the Debian package from `on-code` to `oncode`? | No. Existing installs would not be replaced, and cargo-packager cannot declare `Replaces`/`Conflicts` |
+| Where does the Outline icon go? | Last (after Pull Requests), so existing icons do not move |
+| SFTP over the system `ssh` or a built-in SSH client? | The system `ssh`, as Git already does: same config, agent, known hosts, and dialogs, and no crypto code to maintain |
+| Delete files during an SFTP sync? | Off by default; an explicit checkbox in the preview |
+| Remember SFTP passwords? | Only when asked, per host, in the system keychain |
+| Release everything as v0.4, or P0–P3 as v0.4 and P4–P6 later? | Everything as v0.4, in the order of [section 1](#1-summary). If P6 takes much longer, release without it and keep P6 for v0.5 |
 
 ---
 
-## 11. Changes to the Design Document
+## 13. Changes to the Design Document
 
-[DESIGN.md §2.4](DESIGN.md#24-still-out-of-scope) lists several items from this document as out of scope (graph hash search, date filters, dragging a branch onto a branch, bisect, `git log -L`, `.editorconfig`, hot exit, merging pull requests, and inline review comments). That section now points here for them. As each feature lands, its row in [DESIGN.md §15.4](DESIGN.md#154-different-from-v02-or-not-yet-done) is removed or updated and the README's feature list is extended, so the design document keeps describing what the code does and this document keeps describing what is planned.
+As each feature lands:
+- its rows in [DESIGN.md §2.4](DESIGN.md#24-still-out-of-scope) and [§15.4](DESIGN.md#154-different-from-v02-or-not-yet-done) are updated (the commit list and comments in the diff are recorded there today);
+- the README's feature list is extended;
+- where the code differs from the design above, the difference is listed in a new "Implementation Notes" section here, as in the [v0.3 roadmap](archive/ROADMAP-v0.3.md#12-implementation-notes).
+
+The design document keeps describing what the code does; this document keeps describing what is planned.
 
 ---
 
-## 12. Implementation Notes
+## 14. Implementation Notes
 
-All phases are implemented, with headless view tests (and backend tests against real git and mock servers) for each feature. Where the code differs from the designs above:
+All phases are implemented, with unit tests, headless view tests, and, for SFTP, tests against a private `sshd`. The open questions were decided as recommended (the `.deb` `Maintainer:` field is still the owner's to fill in). Where the code differs from the designs above:
 
 | Item | Design | Implementation | Reason |
 |---|---|---|---|
-| Save pipeline ([P0](#3-phase-0-fixes-found-during-research)) | One "before save" step for every save | As designed, plus two exceptions: auto-save after a delay and Replace in Files (`Buffer::save_as_is`) write the text as it is | Formatting while the user is still typing would move text under the cursor (VS Code does the same); Replace in Files stands for a file written by the backend |
-| Go to Symbol ([4.4](#44-go-to-symbol)) | LSP, then a keyword-regex fallback | As designed. The fallback is `oncode_workspace::outline` (regex per line, nesting from indentation, Markdown headings). Command ids `editor.gotoSymbol` and `workbench.gotoSymbol` | — |
-| Signature help ([4.5](#45-signature-help)) | Popup above the caret | As designed; the popup is stored per editor in `Buffers` (`SignaturePopup`) and placed from `EditorState::cursor_layout()` | — |
-| Restore folders ([5.1](#51-hot-exit), [10](#10-open-questions)) | `window.restoreFolders` | `workbench.restoreFolders` (`last` / `none`, default `last`) | There is no `window` settings section; the setting sits with the other workbench settings |
-| `.editorconfig` ([5.2](#52-editorconfig)) | The `ec4rs` crate | Own parser, `oncode_workspace::editorconfig` (globs through `globset`; numeric ranges such as `{1..3}` are not supported) | No new dependency; the needed subset is small |
-| Change encoding ([5.3](#53-change-end-of-line-and-encoding)) | Reopen with Encoding discards unsaved changes after asking | Reopen with Encoding refuses while there are unsaved changes | Nothing to lose by accident; the user saves or undoes first |
-| Line history ([6.2](#62-line-history)) | Also in the editor's right-click menu | In the Git menu and the command palette only | `EditorState::on_context_menu` replaces the editor's whole menu (Cut, Copy, Paste, …); rebuilding it is separate work |
-| Bisect ([6.3](#63-bisect)) | Labels for `refs/bisect/*` | As designed; the Graph log now passes `--clear-decorations` (Git 2.39+, below the 2.40 minimum) because git hides `refs/bisect/*` from decorations by default | — |
-| Blame column ([6.4](#64-blame-column)) | A column beside the editor | As designed, through a general "annotation column" extension point in `Buffers` (`AnnotationColumn`); clicking an entry runs the hidden `git.showCommit` command | — |
-| Git LFS ([6.7](#67-small-git-extras)) | Real content through filters | As designed (only for showing diffs); per-change and selected-line actions are turned off for such a file, which is staged or discarded as a whole | Its index holds the pointer, not the lines on screen |
-| Sign commits ([6.7](#67-small-git-extras)) | A checkbox next to Signed-off-by | An item in the Commit button's menu, next to "Add Signed-off-by" | Signed-off-by is a menu item there too |
-| Inline review comments ([7.3](#73-inline-review-comments)) | Comments as annotations inside the diff view | Comments, replies, the pending review, and Comment / Approve / Request Changes are in the PR tab, next to its changed files (which open the diff) | The diff view lives in another crate with no extension point for annotations yet; the PR tab gives the same actions. Showing them inside the diff is a later upgrade |
-| PR merge and changed files ([7.1](#71-changed-files-and-diff-in-the-pr-tab), [7.2](#72-merge-from-the-app)) | — | As designed. The PR head is fetched into `refs/oncode/pr/<n>`; the Graph excludes `refs/oncode/*` | — |
-| Restoring tabs at startup ([5.1](#51-hot-exit)) | — | Fixed an older bug that reopening the last folder made common: an editor created before its repository was known (a tab restored with the session) never got change markers or blame. `ChangeMarkers` now keeps such editors and attaches them when the repository's snapshot arrives | Found while checking the app with screenshots |
-| Terminal ([8](#8-phase-5-terminal)) | — | As designed. Typed text now always goes through the terminal's input handler (also without an IME); the old dialog search (`Emulator::find`) is replaced by `find_all` | — |
+| Phase 0 | `repository` in `[workspace.package]` | Also `repository.workspace = true` in every crate | `env!("CARGO_PKG_REPOSITORY")` is empty in a crate that does not inherit it |
+| New-version notice ([P1](#4-phase-1-new-version-notification)) | A notification with buttons | As designed, through a new general helper `overlay::notify` (title, message, buttons); the setting is in Settings → Files, next to the startup settings. The automatic check records its time before asking | A failing check (offline, rate limit) is not repeated at every launch |
+| Which remote ([P2](#5-phase-2-open-on-remote-and-copy-permalink)) | `RepoSnapshot.upstream` | `Repo::upstream_name` (`git rev-parse @{upstream}`) | The link is built in the core, where no snapshot is at hand |
+| Explorer items ([P2](#5-phase-2-open-on-remote-and-copy-permalink), [P6](#9-phase-6-sftp-sync-and-deploy)) | Items in the Explorer menu | A general list of other features' commands in `build_menu` (`FILE_COMMANDS`, `FOLDER_COMMANDS`), shown when registered in the window; file tabs got the same (`FILE_TAB_COMMANDS`: Reveal in Explorer View, SFTP: Reveal in Remote Explorer) | No dependency from the Explorer on Git or SFTP |
+| Selected lines ([P2](#5-phase-2-open-on-remote-and-copy-permalink)) | As in Line History | One helper, `remote_links::selected_lines`, now used by both | A selection that ran past the end of the file counted one line too many |
+| PR tab and diffs ([P4](#7-phase-4-pull-request-tab)) | — | A PR tab opened as a preview is pinned before it opens a diff | The diff (also a preview) replaced the PR tab, an older bug that the commit list made visible |
+| Comments in the diff ([P4](#72-review-comments-inside-the-diff)) | A provider registry | `oncode_ui_diff::extras` (blocks under lines, gutter markers, the "+" handler), general for any feature | — |
+| PR view tests ([P4](#7-phase-4-pull-request-tab)) | `url.<path>.insteadOf` | The mock server also serves a bare repository over git's "dumb" HTTP protocol | `git remote -v` shows the rewritten URL, so the forge was no longer recognized |
+| Breadcrumbs ([P5](#82-breadcrumbs)) | gpui-kit `Breadcrumb` | A row drawn by OnCode, with ids per part | The component's items have no ids that tests (or a stable layout) can use |
+| Symbols ([P5](#81-symbol-ranges-and-a-shared-cache)) | — | `SymbolItem.extent` (`SymbolExtent`); the cache `editor::document_symbols` is also refreshed when a language server becomes ready | Until then the breadcrumbs and Outline use the text patterns |
+| Remembered SFTP passwords ([P6](#93-connection)) | A checkbox in the password dialog | After a connection worked with a typed password, a notification offers **Remember**; "SFTP: Forget Saved Password" removes it. Stored in the same keychain store as forge tokens, under `sftp:user@host[:port]` | The password dialog is shared with Git's prompts |
+| Diff with Remote ([P6](#97-diff-with-remote-and-remote-explorer)) | A text-pair input in the diff view | `DiffSource::Files { left, right, … }`: two files on disk, read without a repository | The diff view keeps one loading path; it also works in folders that are not Git repositories |
+| Open SSH in Terminal ([P6](#97-diff-with-remote-and-remote-explorer)) | `TerminalPanel` starts a program | As designed, reached through the hidden command `terminal.runProgram`; in the Remote Explorer it is a button in its title and the menu of the empty space below the list | The SFTP crate does not depend on the terminal crate |
+| Remote folder check ([P6](#93-connection)) | `canonicalize` | `canonicalize`, then a check that the folder exists | OpenSSH's server resolves paths that do not exist |
+| Test server ([P6](#910-tests-and-screenshots)) | The sshd of the Source Control tests | `oncode_sftp::testing::TestSshd` (feature `test-support`): sshd with `internal-sftp`, reached through an `ssh` wrapper with its own config | Shared by the backend, core, and view tests |
 

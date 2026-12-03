@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+repository.workspace = true
 description = "Commit graph, commit details, interactive rebase, reflog, worktree, and submodule for OnCode"
 
 [dependencies]

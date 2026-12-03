@@ -711,6 +711,7 @@ fn register_shell_commands(workbench: &mut Workbench, cx: &mut Context<Workbench
         })
         .category("Preferences"),
     );
+    crate::update::register(workbench);
     for (install, id, title) in [(true, "shellCommand.install", "Install 'oncode' Command in PATH"), (false, "shellCommand.uninstall", "Uninstall 'oncode' Command from PATH")] {
         workbench.register_command(Command::new(id, title, move |_, window, cx| set_shell_command(install, window, cx)).category("Shell Command"));
     }

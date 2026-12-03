@@ -11,6 +11,7 @@ pub mod query;
 pub mod rebase_dialog;
 pub mod rebase_plan;
 pub mod refs;
+pub mod remote_links;
 pub mod store;
 #[cfg(test)]
 mod testing;
@@ -185,6 +186,18 @@ fn setup(workbench: &mut Workbench, window: &mut Window, cx: &mut Context<Workbe
         Command::new("git.interactiveRebase", "Interactive Rebase…", with_root(|store, root, window, cx| rebase_dialog::open(Ctx::new(&store, root), None, window, cx))),
         Command::new("git.fileHistoryActive", "Show History of Active File", with_root(file_history_of_active)),
         Command::new("git.lineHistory", "Show Line History", with_root(line_history_of_active)),
+        Command::new("git.copyPermalink", "Copy Permalink", {
+            let store = store.clone();
+            move |_: &Value, window: &mut Window, cx: &mut App| remote_links::active_file_link(&store, remote_links::LinkUse::Copy, window, cx)
+        }),
+        // `[path]` (absolute, e.g. from the Explorer): that file without lines; otherwise the active file and its selected lines.
+        Command::new("git.openFileOnRemote", "Open on Remote", {
+            let store = store.clone();
+            move |args: &Value, window: &mut Window, cx: &mut App| match args.get(0).and_then(Value::as_str) {
+                Some(path) => remote_links::file_link(&store, path, remote_links::LinkUse::Open, window, cx),
+                None => remote_links::active_file_link(&store, remote_links::LinkUse::Open, window, cx),
+            }
+        }),
         // `[root, oid]`: e.g. a click in the blame column.
         Command::new("git.showCommit", "Show Commit in Graph", {
             let store = store.clone();
@@ -283,11 +296,7 @@ fn line_history_of_active(store: Entity<GraphStore>, root: String, window: &mut 
         let state = state.read(cx);
         (state.text().to_string(), state.selected_range())
     };
-    let line_of = |offset: usize| text[..offset.min(text.len())].matches('\n').count() as u32 + 1;
-    let start = line_of(selection.start);
-    // A selection that ends at the start of a line does not include that line.
-    let end_offset = if selection.end > selection.start && text[..selection.end.min(text.len())].ends_with('\n') { selection.end - 1 } else { selection.end };
-    let end = line_of(end_offset).max(start);
+    let (start, end) = remote_links::selected_lines(&text, selection);
     let core = store.read(cx).env().core.clone();
     let (head_root, head_path) = (root.clone(), relative.clone());
     let head = spawn_core(cx, async move { git::git_file_at(&core, head_root, "HEAD".into(), head_path).await });

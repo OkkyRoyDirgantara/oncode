@@ -874,7 +874,7 @@ async fn review_comments_are_read_submitted_and_replied_to() {
     let input = ReviewInput {
         event: ReviewEvent::Approve,
         body: "Looks good".into(),
-        comments: vec![NewReviewComment { path: "src/a.rs".into(), line: 7, side: ReviewSide::Right, body: "nit".into() }],
+        comments: vec![NewReviewComment { path: "src/a.rs".into(), line: 7, side: ReviewSide::Right, body: "nit".into(), orig_path: None }],
         commit_id: "abc".into(),
     };
     client.submit_review(&hello(), 5, &input).await.expect("review");

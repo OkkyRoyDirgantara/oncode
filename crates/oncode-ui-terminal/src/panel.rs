@@ -163,10 +163,14 @@ impl TerminalPanel {
     // ----- Creating and killing -----
 
     fn create_session(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) -> Entity<TerminalSession> {
+        self.create_session_running(id, None, window, cx)
+    }
+
+    fn create_session_running(&mut self, id: SessionId, program: Option<(String, Vec<String>, String)>, window: &mut Window, cx: &mut Context<Self>) -> Entity<TerminalSession> {
         let number = self.next_number;
         self.next_number += 1;
         let env = self.env.clone();
-        let session = cx.new(|cx| TerminalSession::new(env, id, number, window, cx));
+        let session = cx.new(|cx| TerminalSession::with_program(env, id, number, program, window, cx));
         let subscriptions = vec![
             cx.observe(&session, |_, _, cx| cx.notify()),
             cx.subscribe_in(&session, window, move |this, _, event: &SessionEvent, window, cx| this.on_session_event(id, event, window, cx)),
@@ -188,6 +192,16 @@ impl TerminalPanel {
     pub fn new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<TerminalSession> {
         let id = fresh_session_id();
         let session = self.create_session(id, window, cx);
+        self.layout.place(id, PanelDrop::Alone(None));
+        self.focus_active(window, cx);
+        cx.notify();
+        session
+    }
+
+    /// A new terminal in the panel that runs `program` with `args` instead of the shell, titled `title`.
+    pub fn new_program_session(&mut self, title: &str, program: &str, args: Vec<String>, window: &mut Window, cx: &mut Context<Self>) -> Entity<TerminalSession> {
+        let id = fresh_session_id();
+        let session = self.create_session_running(id, Some((program.to_string(), args, title.to_string())), window, cx);
         self.layout.place(id, PanelDrop::Alone(None));
         self.focus_active(window, cx);
         cx.notify();

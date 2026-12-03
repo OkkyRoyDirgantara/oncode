@@ -13,8 +13,10 @@ pub mod format;
 pub mod fs;
 pub mod git;
 pub mod lsp;
+pub mod sftp;
 pub mod symbols;
 pub mod term;
+pub mod update;
 
 /// Replacement for v0.2's `Channel<T>`: called for each message sent, from any thread.
 pub type Callback<T> = Arc<dyn Fn(T) + Send + Sync>;

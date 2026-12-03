@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+repository.workspace = true
 description = "OnCode workspace layer: file access, watcher, text search, quick open index"
 
 [dependencies]

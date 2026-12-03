@@ -651,3 +651,62 @@ async fn change_end_of_line_and_encoding(cx: &mut TestAppContext) {
     window.wait_until(cx, "reopened as UTF-8", |_, cx| buffer.read(cx).encoding() == "UTF-8" && buffer.read(cx).text(cx).is_some_and(|t| t.to_string() == "\u{fffd}\nb\n")).await;
     assert!(!cx.update(|cx| buffer.read(cx).is_dirty()));
 }
+
+/// The breadcrumbs above the editor show the path and the symbols that contain the cursor; the Outline view
+/// lists the file's symbols as a tree and a click moves the cursor. Without a language server both come
+/// from the text patterns.
+#[gpui_kit::test]
+async fn breadcrumbs_and_outline_follow_the_cursor_without_a_language_server(cx: &mut TestAppContext) {
+    let app = TestApp::new(cx);
+    let text = "class Shop:\n    def buy(self):\n        pass\n\n    def sell(self):\n        pass\n\ndef main():\n    pass\n";
+    let project = app.project(&[("src/shop.py", text)]);
+    let window = app.open(Some(&project), cx).await;
+    let workbench = window.workbench(cx);
+    let path = project.join("src/shop.py").to_string_lossy().into_owned();
+    window.update(cx, |window, cx| workbench.update(cx, |workbench, cx| open_file(workbench, OpenFile::new(&path), window, cx)));
+    window.wait_until(cx, "file loaded", |_, cx| active_file(workbench.read(cx), cx).is_some_and(|(_, buffer, _)| buffer.read(cx).is_ready())).await;
+    let (view, _, state) = cx.update(|cx| active_file(workbench.read(cx), cx).unwrap());
+    let chain = |cx: &gpui_kit::App| view.read(cx).breadcrumb_symbols(cx).into_iter().map(|(name, _, _)| name).collect::<Vec<_>>();
+    window.wait_until(cx, "symbols read", |_, cx| chain(cx) == ["Shop"]).await;
+
+    // The cursor inside `sell`.
+    let inside_sell = text.find("    def sell").unwrap() + 8;
+    cx.update(|cx| state.update(cx, |state, cx| state.set_selected_range(inside_sell..inside_sell, cx)));
+    window.wait_until(cx, "breadcrumb follows the cursor", |_, cx| chain(cx) == ["Shop", "sell"]).await;
+    for id in ["breadcrumbs", "breadcrumb-path-0", "breadcrumb-path-1", "breadcrumb-symbol-1"] {
+        let shown = window.update(cx, |window, cx| {
+            window.render_frame(cx);
+            window.try_find(id).is_some()
+        });
+        assert!(shown, "{id} is shown");
+    }
+
+    // The Outline view: the class with its methods, then main; a click on main moves the cursor there.
+    cx.update(|cx| workbench.update(cx, |w, cx| w.show_sidebar("outline", cx)));
+    cx.run_until_parked();
+    for index in 0..4usize {
+        let shown = window.update(cx, |window, cx| {
+            window.render_frame(cx);
+            window.try_find(gpui_kit::SharedString::from(format!("outline-row-{index}"))).is_some()
+        });
+        assert!(shown, "outline row {index} is shown");
+    }
+    window.update(cx, |window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from("outline-row-3"), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.update(|cx| view.read(cx).cursor_info(cx)).0, 8, "the cursor is on main");
+
+    // Collapsing the class hides its methods.
+    window.update(cx, |window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from("outline-toggle-0"), cx);
+    });
+    cx.run_until_parked();
+    let hidden = window.update(cx, |window, cx| {
+        window.render_frame(cx);
+        window.try_find(gpui_kit::SharedString::from("outline-row-1")).is_none() && window.try_find(gpui_kit::SharedString::from("outline-row-3")).is_some()
+    });
+    assert!(hidden, "the methods are hidden, main is still shown");
+}

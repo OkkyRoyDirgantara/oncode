@@ -392,6 +392,9 @@ pub enum DiffSource {
     Range { from: String, to: String },
     /// The contents of a stash against its parent.
     Stash { name: String },
+    /// Two files on disk (absolute paths), not from Git: e.g. a copy from an SFTP server and the local file.
+    #[serde(rename_all = "camelCase")]
+    Files { left: String, right: String, left_label: String, right_label: String },
 }
 
 /// A single line splice operation: replace `A[a_from..a_to)` with `B[b_from..b_to)`.

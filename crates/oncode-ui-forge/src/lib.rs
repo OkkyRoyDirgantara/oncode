@@ -4,6 +4,7 @@
 pub mod accounts;
 pub mod clone;
 pub mod logic;
+pub mod review_extras;
 pub mod login;
 pub mod util;
 pub mod views;
@@ -19,6 +20,7 @@ use views::{PullRequestTab, PullRequestsView, SIDEBAR_ID};
 /// Registers this feature. Called once from `app/src/main.rs` after `oncode_ui::init`.
 pub fn init(cx: &mut App) {
     oncode_ui::register_tab_kind(cx, PR_TAB_KIND, PrKind);
+    review_extras::init(cx);
     oncode_ui_settings::register_accounts_view(cx, |_, _, cx| accounts::accounts_view(cx).into());
     oncode_ui::register_feature(cx, setup);
 }

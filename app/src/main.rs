@@ -83,6 +83,7 @@ fn main() {
         oncode_ui_forge::init(cx);
         oncode_ui_settings::init(cx);
         oncode_ui_markdown::init(cx);
+        oncode_ui_sftp::init(cx);
         cx.activate(true);
         // Without a folder on the command line, the last folder is opened again (and with it, hot exit's unsaved changes).
         let folder = folder.or_else(|| oncode_ui::startup_folder(cx));
@@ -94,6 +95,8 @@ fn main() {
             cx.quit();
             return;
         }
+        // At most once a day, a little after launch: is a newer release published?
+        oncode_ui::update::start_automatic_check(cx);
         if let Some(mut requests) = open_requests {
             cx.spawn(async move |cx| {
                 while let Some(request) = requests.recv().await {

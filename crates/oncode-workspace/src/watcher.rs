@@ -807,15 +807,45 @@ mod tests {
     }
 
     #[test]
-    fn too_many_changes_overflow() {
+    fn a_batch_over_the_limit_becomes_overflow() {
+        let mut pending = Pending::default();
+        for i in 0..MAX_PATHS {
+            pending.add_file(PathBuf::from(format!("f{i}.txt")));
+        }
+        assert!(!pending.overflow);
+        assert_eq!(pending.files.len(), MAX_PATHS);
+        pending.add_file(PathBuf::from("one-more.txt"));
+        assert!(pending.overflow);
+        assert!(pending.files.is_empty(), "an overflow carries no paths");
+        pending.add_file(PathBuf::from("later.txt"));
+        assert!(pending.overflow && pending.files.is_empty());
+    }
+
+    /// A flood of changes is reported either as an overflow or in full, in batches of at most
+    /// `MAX_PATHS`. Which one depends on the disk: a batch closes at most `MAX_WAIT` after its first
+    /// change, and a slow runner (e.g. Windows with a virus scanner) can take longer than that to
+    /// write all the files. The overflow rule itself is checked by `a_batch_over_the_limit_becomes_overflow`.
+    #[test]
+    fn a_flood_of_changes_is_reported_as_overflow_or_in_full() {
         let (_tmp, root) = temp_root();
         let (_watcher, events) = start(&root, &[], TreeMode::for_platform());
-        for i in 0..(MAX_PATHS + 200) {
-            fs::write(root.join(format!("f{i}.txt")), "x").unwrap();
+        let files: Vec<PathBuf> = (0..(MAX_PATHS + 200)).map(|i| root.join(format!("f{i}.txt"))).collect();
+        for file in &files {
+            fs::write(file, "x").unwrap();
         }
-        events.wait("overflow event", |e| {
-            e.all().iter().any(|ev| matches!(ev, WatchEvent::Files { paths, overflow: true } if paths.is_empty()))
+        let overflowed = |e: &Events| e.all().iter().any(|ev| matches!(ev, WatchEvent::Files { paths, overflow: true } if paths.is_empty()));
+        events.wait("overflow event or every file reported", |e| {
+            if overflowed(e) {
+                return true;
+            }
+            let reported: std::collections::HashSet<PathBuf> = e.paths().into_iter().map(PathBuf::from).collect();
+            files.iter().all(|file| reported.contains(file))
         });
+        for event in events.all() {
+            if let WatchEvent::Files { paths, .. } = event {
+                assert!(paths.len() <= MAX_PATHS, "a batch of {} paths", paths.len());
+            }
+        }
     }
 
     #[test]

@@ -6,9 +6,11 @@ use std::rc::Rc;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::notification::Notification;
-use gpui_kit::component::WindowExt as _;
-use gpui_kit::{div, App, AppContext as _, ParentElement as _, SharedString, Styled as _, Task, Window};
+use gpui_kit::component::notification::{Notification, NotificationType};
+use gpui_kit::component::{h_flex, Sizable as _, WindowExt as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::TestSupportExt as _;
+use gpui_kit::{div, px, App, AppContext as _, ElementId, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString, Styled as _, Task, Window};
 use oncode_core::AppError;
 use tokio::sync::oneshot;
 
@@ -26,6 +28,63 @@ pub fn toast_warning(message: impl Into<SharedString>, window: &mut Window, cx: 
 
 pub fn toast_error(message: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
     window.push_notification(Notification::error(message).autohide(false), cx);
+}
+
+/// A button on a [`notify`] notification.
+#[derive(Clone)]
+pub struct NoticeAction {
+    /// The button's element id (for tests).
+    pub id: SharedString,
+    pub label: SharedString,
+    pub primary: bool,
+    pub run: Rc<dyn Fn(&mut Window, &mut App)>,
+}
+
+impl NoticeAction {
+    pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        Self { id: id.into(), label: label.into(), primary: false, run: Rc::new(run) }
+    }
+
+    pub fn primary(mut self) -> Self {
+        self.primary = true;
+        self
+    }
+}
+
+/// A notification with a title, a message, and buttons. It stays until a button is pressed or it is
+/// closed. `marker` is the element id of its body, so tests can wait for it; showing it again with
+/// the same marker replaces the earlier one.
+pub fn notify(kind: NotificationType, marker: &str, title: impl Into<SharedString>, message: impl Into<SharedString>, actions: Vec<NoticeAction>, window: &mut Window, cx: &mut App) {
+    let marker: SharedString = marker.to_string().into();
+    let note = Notification::new()
+        .id1::<NoticeAction>(ElementId::Name(marker.clone()))
+        .title(title)
+        .message(message)
+        .with_type(kind)
+        .autohide(actions.is_empty())
+        .content(move |_, _, cx| {
+            let this = cx.entity().downgrade();
+            h_flex()
+                .id(marker.clone())
+                .test_support()
+                .flex_wrap()
+                .justify_end()
+                .gap_1()
+                .when(!actions.is_empty(), |el| el.pt_1p5())
+                .when(actions.is_empty(), |el| el.h(px(1.)))
+                .children(actions.iter().map(|action| {
+                    let (run, this) = (action.run.clone(), this.clone());
+                    let button = Button::new(action.id.clone()).xsmall().label(action.label.clone());
+                    let button = if action.primary { button.primary() } else { button.outline() };
+                    button.on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        let _ = this.update(cx, |note, cx| note.dismiss(window, cx));
+                        run(window, cx);
+                    })
+                }))
+                .into_any_element()
+        });
+    window.push_notification(note, cx);
 }
 
 /// Shows a backend error as a toast; `detail` (e.g. git's stderr) is shown too if present.

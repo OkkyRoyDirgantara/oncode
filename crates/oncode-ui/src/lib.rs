@@ -20,6 +20,7 @@ pub mod shell;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 pub mod themes;
+pub mod update;
 pub mod workbench;
 
 pub use app::{core, core_bus, spawn_core, CoreBus, OnCode};

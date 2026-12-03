@@ -376,6 +376,8 @@ impl LspHub {
         for buffer in waiting {
             self.open_doc(language, buffer, window, cx);
         }
+        // The breadcrumbs and the Outline used text patterns until now: the server can do better.
+        oncode_ui::editor::document_symbols::mark_stale(cx);
         cx.emit(HubEvent::StatusChanged(language.to_string()));
         cx.notify();
     }

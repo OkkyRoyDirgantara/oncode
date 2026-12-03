@@ -215,6 +215,11 @@ impl Git {
         *self.helper.write().unwrap() = Some(helper);
     }
 
+    /// The askpass/credential server, so other programs (ssh for SFTP) can ask the user through the app too.
+    pub fn helper(&self) -> Option<Arc<HelperServer>> {
+        self.helper.read().unwrap().clone()
+    }
+
     pub fn set_logger(&self, logger: LogFn) {
         *self.logger.write().unwrap() = Some(logger);
     }

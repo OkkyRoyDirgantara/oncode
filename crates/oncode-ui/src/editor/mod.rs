@@ -2,12 +2,15 @@
 //! and reacting to file changes from outside.
 
 mod buffer;
+pub mod context_menu;
+pub mod document_symbols;
 pub mod format;
 pub mod goto_symbol;
 pub mod image;
 mod language;
 pub mod lines;
 pub mod occurrences;
+pub mod outline;
 pub mod symbols;
 mod view;
 
@@ -27,7 +30,7 @@ pub use buffer::{
 };
 pub use format::{format_buffer, register_format_provider, FormatOutcome, EXTERNAL_PRIORITY, LSP_PRIORITY};
 pub use image::{file_mode, is_image, is_svg, set_file_mode, FileMode, ImageInfo, ImageView, Zoom};
-pub use goto_symbol::{register_document_symbol_provider, register_workspace_symbol_provider, DocumentSymbolProvider, SymbolItem, WorkspaceSymbolProvider};
+pub use goto_symbol::{register_document_symbol_provider, register_workspace_symbol_provider, symbols_at, DocumentSymbolProvider, SymbolExtent, SymbolItem, WorkspaceSymbolProvider};
 pub use language::{comment_tokens, language_for_path, LanguageInfo};
 pub use symbols::{same_path, show_document_handler, symbol_definition_links, SymbolSearchProvider};
 pub use view::{FileTab, FileView};
@@ -271,6 +274,16 @@ fn setup(workbench: &mut Workbench, window: &mut Window, cx: &mut Context<Workbe
         .keys_when(editor_focused.clone()),
     );
     workbench.register_command(
+        // Quick fixes and refactorings from the language server. No key of its own: the editor component
+        // already binds Ctrl+. (Cmd+. on macOS) to the same action, as VS Code does.
+        Command::new("editor.showCodeActions", "Show Code Actions", with_file(|_, _, state, window, cx| {
+            state.update(cx, |state, cx| state.focus(window, cx));
+            window.dispatch_action(Box::new(gpui_kit::component::input::ToggleCodeActions), cx);
+        }))
+        .category("Edit")
+        .when(has_text.clone()),
+    );
+    workbench.register_command(
         Command::new("editor.format", "Format Document", with_file(|_, buffer, state, window, cx| format_buffer(&buffer, &state, false, window, cx).detach()))
             .category("Edit")
             .key("Shift+Alt+F")
@@ -435,6 +448,13 @@ fn setup(workbench: &mut Workbench, window: &mut Window, cx: &mut Context<Workbe
     image::register_commands(workbench, cx);
 
     workbench.register_status(StatusItem::new("editor.cursor", StatusAlign::Right, 10, |env, window, cx| cx.new(|cx| EditorStatus::new(env.workbench.clone(), window, cx)).into()), window, cx);
+    // Last in the activity bar (after Pull Requests), so the other icons keep their places.
+    if workbench.env().root.is_some() {
+        workbench.register_sidebar(crate::workbench::SidebarView::new(outline::OUTLINE_SIDEBAR_ID, "Outline", Lucide::ListTree, 60, |env, window, cx| {
+            let workbench = env.workbench.clone();
+            cx.new(|cx| outline::OutlineView::new(workbench, window, cx)).into()
+        }));
+    }
 
     // File changes from outside, and auto-save when the window loses focus.
     let watcher = cx.new(|cx| ExternalChanges::new(env, buffers, window, cx));

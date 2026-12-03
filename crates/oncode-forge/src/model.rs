@@ -277,6 +277,9 @@ pub struct NewReviewComment {
     pub line: u32,
     pub side: ReviewSide,
     pub body: String,
+    /// The file's path before a rename (GitLab places a comment on the old side by that path).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orig_path: Option<String>,
 }
 
 /// The verdict of a review.
