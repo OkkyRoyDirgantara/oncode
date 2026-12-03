@@ -914,6 +914,8 @@ pub enum BuffersEvent {
     LineHintsChanged,
     /// The signature help shown for an editor changed (see [`Buffers::set_signature`]).
     SignatureChanged,
+    /// What differs from Git in this file changed (see [`Buffers::set_line_marks`]).
+    LineMarksChanged(String),
 }
 
 /// Signature help for a call at the cursor (the language server's `textDocument/signatureHelp`), shown
@@ -958,6 +960,22 @@ pub type AnnotationProvider = Rc<dyn Fn(&str, &App) -> Option<AnnotationColumn>>
 /// render, so it must be cheap and must not update entities.
 pub type LineHintProvider = Rc<dyn Fn(&str, u32, &App) -> Option<SharedString>>;
 
+/// How some lines differ from Git, as an overview (the minimap) shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineChange {
+    Added,
+    Modified,
+    Deleted,
+}
+
+/// Lines that differ from Git: `lines` from 0, end excluded; empty for deleted lines, at the line that now
+/// takes their place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineMark {
+    pub lines: std::ops::Range<u32>,
+    pub change: LineChange,
+}
+
 /// The buffer registry of one window. A buffer is released when no tab holds it any more.
 pub struct Buffers {
     env: Env,
@@ -969,13 +987,15 @@ pub struct Buffers {
     /// Hot exit backups waiting for their buffer to be opened (see [`Buffers::restore_backups`]).
     pending_backups: HashMap<String, BufferBackup>,
     annotation_providers: Vec<(SharedString, AnnotationProvider)>,
+    /// What differs from Git per file (set by the change markers, read by the minimap).
+    line_marks: HashMap<String, Arc<Vec<LineMark>>>,
 }
 
 impl EventEmitter<BuffersEvent> for Buffers {}
 
 impl Buffers {
     pub fn new(env: Env) -> Self {
-        Self { env, buffers: HashMap::new(), reveals: HashMap::new(), line_hints: Vec::new(), signatures: HashMap::new(), pending_backups: HashMap::new(), annotation_providers: Vec::new() }
+        Self { env, buffers: HashMap::new(), reveals: HashMap::new(), line_hints: Vec::new(), signatures: HashMap::new(), pending_backups: HashMap::new(), annotation_providers: Vec::new(), line_marks: HashMap::new() }
     }
 
     /// Hot exit restore: each backup is applied to its buffer when that buffer is opened (right away if
@@ -1046,6 +1066,26 @@ impl Buffers {
     /// The annotation column for a file, from the first provider that has one.
     pub fn annotation_column(&self, path: &str, cx: &App) -> Option<AnnotationColumn> {
         self.annotation_providers.iter().find_map(|(_, provider)| provider(path, cx))
+    }
+
+    /// Sets what differs from Git in a file (empty: nothing, or no longer known).
+    pub fn set_line_marks(&mut self, path: &str, marks: Vec<LineMark>, cx: &mut Context<Self>) {
+        let changed = if marks.is_empty() {
+            self.line_marks.remove(path).is_some()
+        } else if self.line_marks.get(path).is_some_and(|existing| **existing == marks) {
+            false
+        } else {
+            self.line_marks.insert(path.to_string(), Arc::new(marks));
+            true
+        };
+        if changed {
+            cx.emit(BuffersEvent::LineMarksChanged(path.to_string()));
+        }
+    }
+
+    /// What differs from Git in a file, if the change markers know it.
+    pub fn line_marks(&self, path: &str) -> Option<Arc<Vec<LineMark>>> {
+        self.line_marks.get(path).cloned()
     }
 
     /// Called by a provider when its hint content changes.

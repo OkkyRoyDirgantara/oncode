@@ -169,6 +169,18 @@ async fn sync_preview_remote_explorer_changed_files_and_the_ssh_terminal(cx: &mu
     let destination = cx.update(|cx| folder.read(cx).active_profile().unwrap().1.destination());
     oncode_core::api::sftp::sftp_allow_destination(&app.core, &root, &destination);
 
+    // The Remote Explorer, opened before the sync, lists only the file on the server.
+    cx.update(|cx| workbench.update(cx, |w, cx| w.show_sidebar("sftp", cx)));
+    cx.run_until_parked();
+    for _ in 0..300 {
+        if find(&window, cx, "sftp-remote-0") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        cx.run_until_parked();
+    }
+    assert!(find(&window, cx, "sftp-remote-0") && !find(&window, cx, "sftp-remote-1"), "only server-only.txt is listed");
+
     // Sync Local → Remote: the preview lists the uploads and the file only on the server (unticked).
     assert!(window.run_command(cx, "sftp.syncLocalToRemote"));
     let sync = |cx: &gpui_kit::App| workbench.read(cx).active_content().and_then(|c| c.as_any().downcast_ref::<oncode_ui::ViewTab<oncode_ui_sftp::sync_tab::SyncView>>().map(|t| t.0.clone()));
@@ -181,7 +193,7 @@ async fn sync_preview_remote_explorer_changed_files_and_the_ssh_terminal(cx: &mu
     assert_eq!(std::fs::read_to_string(remote.join("css/site.css")).unwrap(), "body{}\n");
     assert!(remote.join("server-only.txt").exists(), "deleting was not ticked");
 
-    // The Remote Explorer lists the server's folder.
+    // The Remote Explorer lists what the sync uploaded, without Refresh.
     cx.update(|cx| workbench.update(cx, |w, cx| w.show_sidebar("sftp", cx)));
     cx.run_until_parked();
     for _ in 0..300 {

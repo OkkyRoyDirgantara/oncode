@@ -16,7 +16,7 @@ use oncode_git::{BlameRange, DiffSource};
 use oncode_ui::editor::{active_file, active_text_file, buffers, Buffer, BufferEvent, Buffers, BuffersEvent};
 use oncode_ui::{overlay, repos, spawn_core, Env, Lucide, ReposEvent, StatusAlign, StatusItem, Workbench, WorkbenchEvent};
 
-use crate::gutter::{blame_at, blame_label, blame_summary, format_blame_date, gutter_ranges, inline_blame_text, repo_for_path, ChangeKind};
+use crate::gutter::{blame_at, blame_label, blame_summary, format_blame_date, gutter_ranges, inline_blame_text, line_marks, repo_for_path, ChangeKind};
 use crate::lines::LineDiff;
 
 /// Delay before markers are recomputed after an edit.
@@ -183,8 +183,11 @@ impl ChangeMarkers {
                     BufferEvent::ConfigChanged => {}
                 }
             });
-            let release = cx.observe_release(&buffer, |this: &mut Self, buffer, _| {
+            let release = cx.observe_release(&buffer, |this: &mut Self, buffer, cx| {
                 let path = buffer.path().to_string();
+                if let Some(buffers) = this.buffers.as_ref().and_then(|buffers| buffers.upgrade()) {
+                    buffers.update(cx, |buffers, cx| buffers.set_line_marks(&path, Vec::new(), cx));
+                }
                 this.files.remove(&path);
                 this.blame.remove(&path);
                 this.stale_blame.remove(&path);
@@ -269,11 +272,15 @@ impl ChangeMarkers {
         let key = path.to_string();
         let task = cx.background_spawn(async move {
             let diff = LineDiff::compute(base.as_deref().unwrap_or(""), &text);
-            gutter_ranges(&diff, &text)
+            (gutter_ranges(&diff, &text), line_marks(&diff))
         });
         tracked._debounce = cx.spawn(async move |this, cx| {
-            let ranges = task.await;
+            let (ranges, marks) = task.await;
             let _ = this.update(cx, |this, cx| {
+                // The minimap shows the same changes.
+                if let Some(buffers) = this.buffers.as_ref().and_then(|buffers| buffers.upgrade()) {
+                    buffers.update(cx, |buffers, cx| buffers.set_line_marks(&key, marks, cx));
+                }
                 let Some(tracked) = this.files.get_mut(&key) else { return };
                 let decorations: Vec<GutterDecoration> = ranges
                     .into_iter()

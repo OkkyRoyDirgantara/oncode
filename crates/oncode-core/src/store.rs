@@ -24,6 +24,9 @@ struct Persisted {
     skipped_version: Option<String>,
     /// SFTP destinations (`user@host:/path`) each folder may upload to, as the user allowed.
     sftp_destinations: BTreeMap<String, Vec<String>>,
+    /// Sections under sidebar views (e.g. the Outline under the Explorer) that were expanded (`true`)
+    /// or collapsed by the user.
+    sidebar_sections: BTreeMap<String, bool>,
 }
 
 pub struct Store {
@@ -85,6 +88,17 @@ impl Store {
 
     pub fn set_skipped_version(&self, version: &str) {
         self.update(|d| d.skipped_version = Some(version.to_string()));
+    }
+
+    /// Whether the sidebar section `id` was left expanded; `None` if the user never toggled it.
+    pub fn sidebar_section_expanded(&self, id: &str) -> Option<bool> {
+        self.data.lock().unwrap().sidebar_sections.get(id).copied()
+    }
+
+    pub fn set_sidebar_section_expanded(&self, id: &str, expanded: bool) {
+        self.update(|d| {
+            d.sidebar_sections.insert(id.to_string(), expanded);
+        });
     }
 
     /// Whether files of folder `root` may be uploaded to `destination`.
@@ -165,6 +179,18 @@ mod tests {
         store.add_recent("/a");
         assert_eq!(store.recent(), vec!["/a", "/b"]);
         assert_eq!(Store::load(path).recent(), vec!["/a", "/b"]);
+    }
+
+    #[test]
+    fn sidebar_sections_remember_expanded_and_collapsed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let store = Store::load(path.clone());
+        assert_eq!(store.sidebar_section_expanded("outline"), None, "never toggled");
+        store.set_sidebar_section_expanded("outline", true);
+        assert_eq!(Store::load(path.clone()).sidebar_section_expanded("outline"), Some(true));
+        store.set_sidebar_section_expanded("outline", false);
+        assert_eq!(Store::load(path).sidebar_section_expanded("outline"), Some(false));
     }
 
     #[test]

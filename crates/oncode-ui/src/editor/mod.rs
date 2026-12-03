@@ -9,6 +9,7 @@ pub mod goto_symbol;
 pub mod image;
 mod language;
 pub mod lines;
+pub mod minimap;
 pub mod occurrences;
 pub mod outline;
 pub mod symbols;
@@ -25,7 +26,7 @@ use oncode_workspace::Eol;
 use serde_json::Value;
 
 pub use buffer::{
-    file_path, is_untitled, AnnotationColumn, AnnotationProvider, Buffer, BufferEvent, BufferStatus, Buffers, BuffersEvent, ExternalChange, LineAnnotation, LineHintProvider, Reveal,
+    file_path, is_untitled, AnnotationColumn, AnnotationProvider, Buffer, BufferEvent, BufferStatus, Buffers, BuffersEvent, ExternalChange, LineAnnotation, LineChange, LineHintProvider, LineMark, Reveal,
     SignaturePopup, LARGE_FILE_BYTES, UNTITLED_PREFIX,
 };
 pub use format::{format_buffer, register_format_provider, FormatOutcome, EXTERNAL_PRIORITY, LSP_PRIORITY};
@@ -448,12 +449,32 @@ fn setup(workbench: &mut Workbench, window: &mut Window, cx: &mut Context<Workbe
     image::register_commands(workbench, cx);
 
     workbench.register_status(StatusItem::new("editor.cursor", StatusAlign::Right, 10, |env, window, cx| cx.new(|cx| EditorStatus::new(env.workbench.clone(), window, cx)).into()), window, cx);
-    // Last in the activity bar (after Pull Requests), so the other icons keep their places.
+    workbench.register_command(
+        Command::new("editor.toggleMinimap", "Toggle Minimap", |_, _, cx| {
+            // Saved to the user settings; every editor follows through `SettingsChanged`.
+            let core = crate::core(cx);
+            let mut settings = core.user_settings();
+            settings.editor.minimap = !settings.editor.minimap;
+            crate::spawn_core(cx, async move { oncode_core::api::app::settings_set(&core, settings).await }).detach();
+        })
+        .category("View"),
+    );
+    // A section under the Explorer, collapsed until opened, as in VS Code.
     if workbench.env().root.is_some() {
-        workbench.register_sidebar(crate::workbench::SidebarView::new(outline::OUTLINE_SIDEBAR_ID, "Outline", Lucide::ListTree, 60, |env, window, cx| {
-            let workbench = env.workbench.clone();
-            cx.new(|cx| outline::OutlineView::new(workbench, window, cx)).into()
-        }));
+        workbench.register_sidebar_section(
+            outline::EXPLORER_SIDEBAR_ID,
+            crate::workbench::SidebarSection::new(outline::OUTLINE_SECTION_ID, "Outline", 10, |env, window, cx| {
+                let workbench = env.workbench.clone();
+                cx.new(|cx| outline::OutlineView::new(workbench, window, cx)).into()
+            }),
+        );
+        let weak = cx.weak_entity();
+        workbench.register_command(
+            Command::new("outline.focus", "Focus on Outline View", move |_, _, cx| {
+                let _ = weak.update(cx, |workbench, cx| workbench.show_section(outline::OUTLINE_SECTION_ID, cx));
+            })
+            .category("View"),
+        );
     }
 
     // File changes from outside, and auto-save when the window loses focus.

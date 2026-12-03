@@ -289,7 +289,7 @@ fn validate_custom_model(text: &str) -> Option<&'static str> {
     None
 }
 
-pub static FIELDS: [Field; 37] = [
+pub static FIELDS: [Field; 38] = [
     Field {
         id: "editor.fontFamily",
         section: SectionId::Editor,
@@ -383,6 +383,14 @@ pub static FIELDS: [Field; 37] = [
         description: "Show a row above the editor with the file's path and the symbols (class, function) that contain the cursor.",
         keywords: "breadcrumb path symbol outline navigation",
         kind: FieldKind::Checkbox(CheckboxSpec { get: |s| s.editor.breadcrumbs, set: |s, value| s.editor.breadcrumbs = value }),
+    },
+    Field {
+        id: "editor.minimap",
+        section: SectionId::Editor,
+        label: "Minimap",
+        description: "Show the whole file drawn small at the right of the editor. Click or drag it to scroll.",
+        keywords: "minimap overview scroll map",
+        kind: FieldKind::Checkbox(CheckboxSpec { get: |s| s.editor.minimap, set: |s, value| s.editor.minimap = value }),
     },
     Field {
         id: "files.autoSave",
@@ -1038,6 +1046,7 @@ mod tests {
                 "editor.inlineBlame",
                 "editor.formatOnSave",
                 "editor.breadcrumbs",
+                "editor.minimap",
                 "files.autoSave",
                 "files.hotExit",
                 "workbench.restoreFolders",
