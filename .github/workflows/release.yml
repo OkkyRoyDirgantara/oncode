@@ -64,6 +64,19 @@ jobs:
       - name: Install cargo-packager
         run: cargo install cargo-packager --locked --version 0.11.8
 
+      # cargo-packager downloads the AppImage's AppRun with mode 0764, so the copy in the AppDir is 0744.
+      # appimagetool, from linuxdeploy-plugin-appimage's `continuous` release, now refuses an AppRun that
+      # other users cannot run (first seen building v0.4.0). cargo-packager downloads a tool only if it
+      # is not there yet, so AppRun is put there first, runnable by everyone. URL as in cargo-packager 0.11.8.
+      - name: AppRun for the AppImage (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          tools="$HOME/.cache/.cargo-packager/AppImage"
+          mkdir -p "$tools"
+          curl -fsSL --retry 3 -o "$tools/AppRun-x86_64" \
+            https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
+          chmod 755 "$tools/AppRun-x86_64"
+
       # The OAuth client ids are read at compile time (option_env!), so they must be in the build environment.
       # No APPLE_* variables: cargo-packager would try to notarize the ad-hoc signed app with them.
       - name: Build installer
