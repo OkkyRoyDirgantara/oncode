@@ -173,9 +173,11 @@ impl TestWindow {
         cx.update(|cx| self.shell.read(cx).workbench().clone())
     }
 
-    /// Waits until `condition` is true (at most 10 seconds), running pending tasks meanwhile.
+    /// Waits until `condition` is true (at most 30 seconds), running pending tasks meanwhile. The limit
+    /// is generous because a busy CI runner can take more than 10 seconds to start a shell (PowerShell
+    /// on Windows) or a process; a passing test does not wait any longer for it.
     pub async fn wait_until(&self, cx: &mut TestAppContext, what: &str, mut condition: impl FnMut(&Entity<Shell>, &gpui_kit::App) -> bool) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
         loop {
             cx.run_until_parked();
             if cx.update(|cx| condition(&self.shell, cx)) {
