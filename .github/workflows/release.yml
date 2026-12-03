@@ -10,7 +10,24 @@ on:
   workflow_dispatch:
 
 jobs:
+  # A tag must match the version in Cargo.toml, or the installers would carry the old version in their
+  # names and in the app (this happened with the first v0.3.0 tag). Checked once, before the five builds.
+  verify-version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag matches the workspace version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          if [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
+            exit 1
+          fi
+          echo "Tag $GITHUB_REF_NAME matches version $version"
+
   build:
+    needs: verify-version
     permissions:
       contents: write
     strategy:
@@ -43,8 +60,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
+      # Pinned: a new cargo-packager release could change the packages without any change here.
       - name: Install cargo-packager
-        run: cargo install cargo-packager --locked
+        run: cargo install cargo-packager --locked --version 0.11.8
 
       # The OAuth client ids are read at compile time (option_env!), so they must be in the build environment.
       # No APPLE_* variables: cargo-packager would try to notarize the ad-hoc signed app with them.

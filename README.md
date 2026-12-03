@@ -19,6 +19,7 @@ The full design is in [docs/DESIGN.md](docs/DESIGN.md); the development guide is
 - **Inline blame** like GitLens: the author, time, and commit message of the cursor line appear faintly at the end of that line (can be turned off via Git → Toggle Inline Blame or Settings → Editor)
 - **Bisect** from the graph's commit menu, with Good / Bad / Skip in the Source Control panel; **line history** (`git log -L`) of the selected lines; graph search by message, **hash, author, and date**; drag a branch onto another branch to merge or rebase it; drag commits in interactive rebase
 - **Blame column** beside the editor (Git → Toggle Blame); click an entry to show its commit
+- **Copy Permalink** and **Open on Remote**: a link to the active file and its selected lines at the current commit on GitHub or GitLab (Git menu, editor right-click, Explorer); the Graph's commit menu copies or opens a commit's page
 - Sign commits with GPG or SSH (Commit menu); Git LFS files are compared by their real content; Compare with Current Branch
 - Worktrees and submodules
 - Every Git command that is run is recorded in the **Git Output** panel
@@ -30,6 +31,8 @@ The full design is in [docs/DESIGN.md](docs/DESIGN.md); the development guide is
 - New untitled file (`Ctrl+N`, saved via Save As), move line (`Ctrl+↑/↓` or `Alt+↑/↓`), copy line (`Shift+Alt+↑/↓`; `Ctrl+Shift+Alt+↑/↓` on Linux), delete line (`Ctrl+Shift+K`), toggle line / block comment (`Ctrl+/`, `Shift+Alt+A`)
 - Multi-cursor: add the next occurrence (`Ctrl+D`), select all occurrences (`Ctrl+Shift+L`), add a cursor above / below
 - **Go to Symbol** in the file (`Ctrl+Shift+O`) or the whole project (`Ctrl+T`): from the language server, or from the text without one
+- **Breadcrumbs** above the editor (the file's path and the symbols that contain the cursor) and an **Outline** view in the sidebar; both can follow the language server or the file's text
+- A **right-click menu in the editor** with Go to Definition, Find References, Rename, Code Actions, Format, comments, and a Git submenu (Open Changes, Blame, Line History, File History, Open on Remote, Copy Permalink)
 - **Hot exit**: closing a window or quitting keeps unsaved changes (also of new files) and brings them back when the folder opens again; the last folder is reopened at startup (both can be turned off in Settings → Files)
 - `.editorconfig` (indentation, line endings and charset of new files, trailing whitespace, final newline); change a file's line ending or encoding from the status bar
 - Syntax highlighting (tree-sitter) including Kotlin, Dart/Flutter, C#, PHP, Lua, Swift, GraphQL; find/replace, multi-cursor, code folding
@@ -50,9 +53,11 @@ The full design is in [docs/DESIGN.md](docs/DESIGN.md); the development guide is
 - **Formatters** (`Shift+Alt+F`, optional Format on Save): Prettier, rustfmt, gofmt, Ruff/Black, dart format, ktlint, sql-formatter, clang-format, and others when installed; otherwise formatting comes from the language server
 - **Extra languages**: highlighting for additional languages
 - **Go to Definition without a language server**: `Ctrl+click`/`F12` searches for definitions across the whole project
-- GitHub and GitLab: login, clone from your account, list / view / check out / create pull requests; in a pull request: its changed files with their diff, **merge** (merge commit, squash, or rebase, as the repository allows), and **review comments** (read, reply, comment on lines, approve, request changes)
+- GitHub and GitLab: login, clone from your account, list / view / check out / create pull requests; in a pull request: its **commits** and changed files with their diff, **merge** (merge commit, squash, or rebase, as the repository allows), and **review comments** shown at their lines inside the diff (read, reply, comment on a line with its "+" button, approve, request changes)
+- **SFTP sync and deploy** (like VS Code's SFTP extension): map the folder to a folder on a server in `.oncode/sftp.json` (run **SFTP: Configure** from the command palette); upload on save, Upload/Download from the Explorer and the editor, **Upload Changed Files** from Source Control (`Ctrl+Alt+U`), **Sync** in either direction with a preview, **Diff with Remote**, a **Remote Explorer** with Open SSH in Terminal, and an SFTP Output panel. It connects with your own `ssh` (config, agent, keys and known hosts as for Git), asks once before uploading to a new destination, and does not overwrite a file that someone changed on the server without asking
+- **Update notice**: OnCode checks GitHub at most once a day for a newer release and offers the download (Help → Check for Updates; Settings → Files to turn it off)
 
-**Deliberately not included:** an extension marketplace, debugger, remote development, notebooks, settings sync, an AI assistant in the editor.
+**Deliberately not included:** an extension marketplace, debugger, remote development (SFTP above transfers files of a local folder; editing, search, Git, and language servers stay local), notebooks, settings sync, an AI assistant in the editor.
 
 ## Installing
 

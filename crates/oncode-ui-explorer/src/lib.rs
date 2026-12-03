@@ -187,6 +187,21 @@ fn register_commands(workbench: &mut Workbench, explorer: &Entity<Explorer>, wea
     workbench.register_command(
         Command::new("explorer.revealActiveFile", REVEAL_ACTIVE_LABEL, run(false, |explorer, _, cx| explorer.reveal_active_in_file_manager(cx))).category("Explorer").when(has_active_file),
     );
+    // `[path]` (absolute, e.g. from the breadcrumbs); otherwise the active file. Shows it in the tree.
+    workbench.register_command(
+        Command::new("explorer.revealInExplorer", "Reveal in Explorer View", {
+            let (weak, weak_workbench) = (weak.clone(), weak_workbench.clone());
+            move |args: &Value, _: &mut Window, cx: &mut App| {
+                let Some(explorer) = weak.upgrade() else { return };
+                let path = args.get(0).and_then(Value::as_str).map(String::from).or_else(|| explorer.read(cx).active_file().map(String::from));
+                let Some(path) = path else { return };
+                let _ = weak_workbench.update(cx, |workbench, cx| workbench.show_sidebar(SIDEBAR_ID, cx));
+                explorer.update(cx, |explorer, cx| explorer.reveal(&path, cx));
+            }
+        })
+        .category("Explorer")
+        .when(move |_, _| has_root),
+    );
     workbench.register_command(Command::new("explorer.collapseAll", "Collapse All", run(false, |explorer, _, cx| explorer.collapse_all(cx))).category("Explorer").when(move |_, _| has_root));
     workbench.register_command(Command::new("explorer.refresh", "Refresh", run(false, |explorer, _, cx| explorer.refresh(cx))).category("Explorer").when(move |_, _| has_root));
 }

@@ -4,6 +4,7 @@
 pub mod conflict_state;
 pub mod conflict_tab;
 pub mod diff_tab;
+pub mod extras;
 pub mod gutter;
 pub mod lines;
 pub mod markers;

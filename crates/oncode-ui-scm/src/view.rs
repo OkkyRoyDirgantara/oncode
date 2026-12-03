@@ -54,6 +54,8 @@ const HEADER_MENU: &[Option<(&str, &str)>] = &[
 ];
 
 pub struct ScmPanel {
+    /// SFTP's Upload Changed Files is registered in this window: its button shows in the group headers.
+    sftp_upload: bool,
     env: Env,
     store: Entity<ScmStore>,
     git: Option<Git>,
@@ -130,6 +132,7 @@ impl ScmPanel {
         })
         .detach();
         let mut this = Self {
+            sftp_upload: false,
             env,
             store,
             git,
@@ -618,7 +621,8 @@ impl ScmPanel {
         Some(div().w_full().flex_none().px_3().child(button).into_any_element())
     }
 
-    fn render_rows(&mut self, range: Range<usize>, _: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_rows(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        self.sftp_upload = oncode_ui::commands::get("sftp.uploadChangedFiles", window, cx).is_some();
         let rows: Vec<Row> = range.filter_map(|index| self.rows.get(index).cloned()).collect();
         rows.into_iter().map(|row| self.render_row(row, cx)).collect()
     }
@@ -643,6 +647,13 @@ impl ScmPanel {
     fn render_section(&self, section: Section, count: usize, open: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let mut actions = h_flex().flex_none().gap_0p5();
+        // SFTP: upload what Git reports as changed (when the folder has an sftp.json).
+        if self.sftp_upload && count > 0 && matches!(section, Section::Staged | Section::Changes) {
+            actions = actions.child(icon_button(if section == Section::Staged { "scm-sftp-upload-staged" } else { "scm-sftp-upload-changes" }, Lucide::CloudUpload, "Upload Changed Files (SFTP)").on_click(|_, window, cx| {
+                cx.stop_propagation();
+                oncode_ui::execute("sftp.uploadChangedFiles", serde_json::Value::Null, window, cx);
+            }));
+        }
         match section {
             Section::Staged => {
                 actions = actions.child(icon_button("scm-unstage-all", Lucide::Minus, "Unstage all").on_click(cx.listener(|this, _, window, cx| {

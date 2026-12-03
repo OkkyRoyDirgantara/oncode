@@ -124,6 +124,11 @@ fn match_eol(source: &[u8], target: &[u8]) -> Vec<u8> {
     }
 }
 
+/// Two files that are not in Git (their bytes, or `None` when one does not exist), to show side by side.
+pub fn files_diff_contents(path: &str, left: Option<Vec<u8>>, left_label: &str, right: Option<Vec<u8>>, right_label: &str) -> DiffContents {
+    DiffContents { path: path.to_string(), orig_path: None, a: side(left, left_label.to_string()), b: side(right, right_label.to_string()), lfs: false }
+}
+
 impl Repo {
     /// The blob content at an object spec (`HEAD:path`, `:path`, ...), or `None` if it does not exist.
     pub async fn blob(&self, spec: &str) -> Result<Option<Vec<u8>>> {
@@ -181,6 +186,10 @@ impl Repo {
             DiffSource::Range { from, to } => {
                 let (from, to) = (check_ref(from)?, check_ref(to)?);
                 (side(shown(format!("{from}:{old_path}")).await?, short(from)), side(shown(format!("{to}:{path}")).await?, short(to)))
+            }
+            DiffSource::Files { left, right, left_label, right_label } => {
+                drop(shown);
+                return Ok(files_diff_contents(path, tokio::fs::read(left).await.ok(), left_label, tokio::fs::read(right).await.ok(), right_label));
             }
             DiffSource::Stash { name } => {
                 let name = check_ref(name)?;

@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::diff::{Diff, DiffAnnotation, DiffEvent, DiffFile, DiffLinePosition, DiffLineRange, DiffMode, DiffSide, DiffState};
+use gpui_kit::component::diff::{Diff, DiffAnnotation, DiffEvent, DiffFile, DiffGutterMarker, DiffLinePosition, DiffLineRange, DiffMode, DiffSide, DiffState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -25,6 +25,9 @@ use serde_json::{json, Value};
 
 use crate::lines::{Direction, LineDiff, LineSelection, Side};
 use crate::util::{base_name, repo_file};
+
+/// The element id name of blocks added by other features (see `extras.rs`).
+const EXTRA_BLOCK: &str = "diff-extra";
 
 /// File name inside the generated patch; the real path is shown in the toolbar.
 pub const PATCH_PATH: &str = "file";
@@ -48,6 +51,7 @@ fn source_key(source: &DiffSource) -> String {
         DiffSource::Commit { oid, parent } => format!("commit:{oid}:{}", parent.as_deref().unwrap_or_default()),
         DiffSource::Range { from, to } => format!("range:{from}:{to}"),
         DiffSource::Stash { name } => format!("stash:{name}"),
+        DiffSource::Files { left, right, .. } => format!("files:{left}:{right}"),
     }
 }
 
@@ -62,6 +66,7 @@ pub fn source_label(source: &DiffSource) -> String {
         DiffSource::Commit { oid, .. } => short(oid).to_string(),
         DiffSource::Range { from, to } => format!("{}..{}", short(from), short(to)),
         DiffSource::Stash { name } => name.clone(),
+        DiffSource::Files { left_label, right_label, .. } => format!("{left_label} ↔ {right_label}"),
     }
 }
 
@@ -72,6 +77,7 @@ fn source_json(source: &DiffSource) -> Value {
         DiffSource::Commit { oid, parent } => json!({ "kind": "commit", "oid": oid, "parent": parent }),
         DiffSource::Range { from, to } => json!({ "kind": "range", "from": from, "to": to }),
         DiffSource::Stash { name } => json!({ "kind": "stash", "name": name }),
+        DiffSource::Files { left, right, left_label, right_label } => json!({ "kind": "files", "left": left, "right": right, "leftLabel": left_label, "rightLabel": right_label }),
     }
 }
 
@@ -193,11 +199,16 @@ impl DiffView {
     pub fn new(params: DiffParams, env: Env, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mode = cx.try_global::<PreferredMode>().map_or(DiffMode::Split, |mode| mode.0);
         let state = cx.new(|cx| DiffState::new([], cx).with_mode(mode));
-        let mut subscriptions = vec![cx.subscribe(&state, |_, _, event: &DiffEvent, cx| {
-            if matches!(event, DiffEvent::SelectionChanged(_) | DiffEvent::SelectionEnded(_)) {
-                cx.notify();
-            }
-        })];
+        let notifier = crate::extras::notifier(cx);
+        let mut subscriptions = vec![
+            cx.subscribe(&state, |_, _, event: &DiffEvent, cx| {
+                if matches!(event, DiffEvent::SelectionChanged(_) | DiffEvent::SelectionEnded(_)) {
+                    cx.notify();
+                }
+            }),
+            // Another feature's content (review comments) changed.
+            cx.observe(&notifier, |_, _, cx| cx.notify()),
+        ];
         // Commit, revision range, and stash contents don't change; the others follow the repository state.
         if matches!(params.source, DiffSource::Worktree | DiffSource::Staged) {
             subscriptions.push(cx.subscribe_in(&repos(cx), window, |this, _, event: &ReposEvent, window, cx| {
@@ -628,7 +639,7 @@ impl DiffView {
         let busy = self.busy;
 
         // Action bar below the last line of each change.
-        let annotations: Vec<DiffAnnotation> = if actions.is_empty() {
+        let mut annotations: Vec<DiffAnnotation> = if actions.is_empty() {
             Vec::new()
         } else {
             model
@@ -642,13 +653,26 @@ impl DiffView {
                 })
                 .collect()
         };
+        // Content from other features: blocks under lines, gutter markers, and the "+" button.
+        let extras = crate::extras::extras_for(&self.params, cx);
+        let lines_on = |side: DiffSide| if side == DiffSide::Original { model.a_lines } else { model.b_lines };
+        let blocks: std::rc::Rc<Vec<crate::extras::ExtraBlock>> = std::rc::Rc::new(extras.blocks.into_iter().filter(|block| block.line >= 1 && block.line <= lines_on(block.side)).collect());
+        annotations.extend(blocks.iter().enumerate().map(|(index, block)| DiffAnnotation::line(ElementId::NamedInteger(EXTRA_BLOCK.into(), index as u64), DiffLinePosition::new(PATCH_PATH, block.side, block.line as usize))));
+        let markers: Vec<DiffGutterMarker> = extras
+            .markers
+            .iter()
+            .enumerate()
+            .filter(|(_, marker)| marker.line >= 1 && marker.line <= lines_on(marker.side))
+            .map(|(index, marker)| DiffGutterMarker::new(ElementId::NamedInteger("diff-marker".into(), index as u64), DiffLinePosition::new(PATCH_PATH, marker.side, marker.line as usize)).with_label(marker.label.clone()))
+            .collect();
         let weak: WeakEntity<Self> = cx.weak_entity();
         let click_target = weak.clone();
         let diff = Diff::new(&self.state)
             .header_visible(false)
             .annotations(annotations)
-            .render_annotation(move |annotation, _, cx| {
+            .render_annotation(move |annotation, window, cx| {
                 let index = match annotation.id() {
+                    ElementId::NamedInteger(name, index) if name.as_ref() == EXTRA_BLOCK => return blocks.get(*index as usize).map_or_else(|| div().into_any_element(), |block| (block.render)(window, cx)),
                     ElementId::NamedInteger(_, index) => *index as usize,
                     _ => 0,
                 };
@@ -664,6 +688,22 @@ impl DiffView {
                             let _ = weak.update(cx, |this, cx| this.apply_change(index, target, window, cx));
                         })
                     }))
+                    .into_any_element()
+            })
+            .when(!markers.is_empty(), |diff| {
+                diff.gutter_markers(markers).render_gutter_marker(|marker, _, _| {
+                    let id = match marker.id() {
+                        ElementId::NamedInteger(_, index) => SharedString::from(format!("diff-marker-{index}")),
+                        _ => SharedString::from("diff-marker"),
+                    };
+                    Button::new(id).ghost().xsmall().icon(Icon::new(Lucide::MessageSquare)).tooltip(marker.label().clone())
+                })
+            })
+            .when_some(extras.on_add, |diff, on_add| {
+                diff.on_add_annotation(move |range: &DiffLineRange, window, cx| {
+                    let (start, end) = (range.start().min(range.end()) as u32, range.start().max(range.end()) as u32);
+                    on_add(range.side(), start, end, window, cx);
+                })
             })
             .on_line_click(move |position: &DiffLinePosition, event: &ClickEvent, _, cx| {
                 let extend = event.modifiers().shift;

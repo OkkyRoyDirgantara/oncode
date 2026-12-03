@@ -1116,3 +1116,17 @@ async fn recent_subjects_are_newest_first() {
     let subjects = t.repo.recent_subjects(2).await.unwrap();
     assert_eq!(subjects, ["fix: correct b", "feat: add a"]);
 }
+
+#[tokio::test]
+async fn is_on_remote_follows_the_remote_tracking_branches() {
+    let t = TestRepo::with_commit().await;
+    let pushed = t.git(&["rev-parse", "HEAD"]).trim().to_string();
+    // A remote-tracking branch as a fetch would leave it, without a real remote.
+    t.git(&["update-ref", "refs/remotes/origin/main", &pushed]);
+    let local = t.commit_file("local.txt", "x\n", "Not pushed");
+
+    assert!(t.repo.is_on_remote(&pushed, "origin").await.unwrap());
+    assert!(!t.repo.is_on_remote(&local, "origin").await.unwrap());
+    assert!(!t.repo.is_on_remote(&pushed, "upstream").await.unwrap(), "another remote");
+    assert!(t.repo.is_on_remote("-x", "origin").await.is_err(), "options are refused");
+}

@@ -129,6 +129,11 @@ pub async fn git_discard(core: &Shared, root: String, tracked: Vec<String>, untr
 }
 
 pub async fn git_diff(core: &Shared, root: String, path: String, orig_path: Option<String>, source: DiffSource) -> AppResult<DiffContents> {
+    // Two files on disk need no repository (e.g. a copy from an SFTP server against the local file).
+    if let DiffSource::Files { left, right, left_label, right_label } = &source {
+        let (a, b) = (tokio::fs::read(left).await.ok(), tokio::fs::read(right).await.ok());
+        return Ok(oncode_git::content::files_diff_contents(&path, a, left_label, b, right_label));
+    }
     read(core, &root, |repo| async move { repo.diff_contents(&path, orig_path.as_deref(), &source).await }).await
 }
 

@@ -19,8 +19,9 @@ pub enum Prompt {
     /// Git asks for an HTTP(S) login through the credential helper protocol. The answer is
     /// [`CredentialRequest::reply`]; `None` lets git fall back to askpass.
     Credential(CredentialRequest),
-    /// Username, password, passphrase, or SSH host confirmation.
-    Askpass { prompt: String, repo: Option<PathBuf> },
+    /// Username, password, passphrase, or SSH host confirmation. `keychain` names a password the app may
+    /// have remembered for this connection (SFTP), see [`OpContext::keychain`].
+    Askpass { prompt: String, repo: Option<PathBuf>, keychain: Option<String> },
     /// Git asks for a message (commit, merge, squash, reword).
     EditMessage { initial: String, repo: Option<PathBuf> },
 }
@@ -102,6 +103,8 @@ pub enum EditorMode {
 #[derive(Debug, Clone, Default)]
 pub struct OpContext {
     pub repo: Option<PathBuf>,
+    /// The keychain entry of a password the user chose to remember for this connection (SFTP: `sftp:user@host`).
+    pub keychain: Option<String>,
     /// Contents of the todo file for an interactive rebase.
     pub todo: Option<String>,
     pub editor: EditorMode,
@@ -180,7 +183,7 @@ impl HelperServer {
         let ctx = self.contexts.lock().unwrap().get(&request.token).cloned()?;
         match request.kind.as_str() {
             "credential" => (self.prompt)(Prompt::Credential(CredentialRequest::parse(&request.text))).await,
-            "askpass" => (self.prompt)(Prompt::Askpass { prompt: request.text, repo: ctx.repo }).await,
+            "askpass" => (self.prompt)(Prompt::Askpass { prompt: request.text, repo: ctx.repo, keychain: ctx.keychain }).await,
             "sequence" => {
                 let todo = ctx.todo?;
                 tokio::fs::write(&request.text, todo).await.ok()?;

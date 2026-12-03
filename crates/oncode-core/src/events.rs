@@ -40,6 +40,13 @@ pub enum CoreEvent {
     AccountsChanged,
     /// A notification from the backend that the UI shows as a toast.
     Notice { kind: NoticeKind, message: String },
+    /// One SFTP operation (connect, upload, download, …), for the SFTP Output panel.
+    SftpOutput { root: String, entry: crate::api::sftp::SftpLogEntry },
+    /// How far a transfer of several files is; `None` when it ended.
+    SftpProgress { root: String, progress: Option<crate::api::sftp::SftpProgress> },
+    /// An SFTP connection worked with a password the user typed; the UI offers to remember it
+    /// (`api::sftp::sftp_remember_password` with `key`).
+    SftpPasswordTyped { root: String, key: String, destination: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

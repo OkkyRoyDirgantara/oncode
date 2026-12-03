@@ -20,6 +20,8 @@ pub struct EditorSettings {
     pub inline_blame: bool,
     /// Format the file every time it is saved (needs the Formatters extension or a language server).
     pub format_on_save: bool,
+    /// A row above the editor with the file's path and the symbols that contain the cursor.
+    pub breadcrumbs: bool,
 }
 
 impl Default for EditorSettings {
@@ -33,6 +35,7 @@ impl Default for EditorSettings {
             line_numbers: true,
             inline_blame: true,
             format_on_save: false,
+            breadcrumbs: true,
         }
     }
 }
@@ -179,13 +182,27 @@ pub enum SidebarPosition {
     Right,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkbenchSettings {
     pub theme: Theme,
     pub startup_view: StartupView,
     pub sidebar_position: SidebarPosition,
     pub restore_folders: RestoreFolders,
+    /// Ask GitHub, at most once a day, whether a newer release of OnCode exists, and offer it.
+    pub check_for_updates: bool,
+}
+
+impl Default for WorkbenchSettings {
+    fn default() -> Self {
+        Self {
+            theme: Theme::default(),
+            startup_view: StartupView::default(),
+            sidebar_position: SidebarPosition::default(),
+            restore_folders: RestoreFolders::default(),
+            check_for_updates: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -319,6 +336,15 @@ pub struct Settings {
     pub forge: ForgeSettings,
     pub ai: AiSettings,
     pub extensions: ExtensionSettings,
+    pub sftp: SftpSettings,
+}
+
+/// SFTP (Settings → Files). Where a folder uploads to is in its own `.oncode/sftp.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SftpSettings {
+    /// The ssh program; empty = `ssh` on PATH.
+    pub ssh_path: Option<String>,
 }
 
 impl Default for Settings {
@@ -333,15 +359,16 @@ impl Default for Settings {
             forge: ForgeSettings::default(),
             ai: AiSettings::default(),
             extensions: ExtensionSettings::default(),
+            sftp: SftpSettings::default(),
         }
     }
 }
 
 /// Settings a project's `.oncode/settings.json` may not set: they choose a program to run
 /// (language servers, the terminal shell, git) or where credentials and code are sent (AI,
-/// forge). That file comes from the repository, and a pull request from a fork can change it,
+/// forge), or whether the app contacts GitHub for updates. That file comes from the repository, and a pull request from a fork can change it,
 /// so only the user's own settings decide these.
-const USER_ONLY: &[&[&str]] = &[&["lsp", "servers"], &["terminal", "shell"], &["git", "path"], &["ai"], &["forge"]];
+const USER_ONLY: &[&[&str]] = &[&["lsp", "servers"], &["terminal", "shell"], &["git", "path"], &["ai"], &["forge"], &["workbench", "checkForUpdates"], &["sftp"]];
 
 /// Removes the [`USER_ONLY`] keys from a project overlay.
 fn without_user_only(mut overlay: serde_json::Value) -> serde_json::Value {

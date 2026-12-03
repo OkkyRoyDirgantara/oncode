@@ -336,16 +336,41 @@ impl MockServer {
         json!(actions)
     }
 
-    /// `def name` definitions in one document, as hierarchical symbols (functions, kind 12).
+    /// `def name` definitions in one document, as hierarchical symbols (functions, kind 12). A `class Name`
+    /// line (class, kind 5) holds the indented `def`s below it; its range runs to its last indented line,
+    /// so a position inside a method is inside the class too.
     fn document_symbols(&self, params: &Value) -> Value {
         let Some((_, doc)) = params["textDocument"]["uri"].as_str().and_then(|uri| self.doc(uri)) else { return Value::Null };
-        let symbols: Vec<Value> = definitions(&doc.text)
-            .into_iter()
-            .map(|span| {
-                let range = self.range(&doc.text, span);
-                json!({ "name": &doc.text[span.0..span.1], "kind": 12, "range": range, "selectionRange": range })
-            })
-            .collect();
+        let text = &doc.text;
+        let defs = definitions(text);
+        let function = |span: (usize, usize)| {
+            let range = self.range(text, span);
+            json!({ "name": &text[span.0..span.1], "kind": 12, "range": range, "selectionRange": range })
+        };
+        // Classes: (name span, start of the line, end of the last line that belongs to it).
+        let mut classes: Vec<((usize, usize), usize, usize)> = Vec::new();
+        let (mut offset, mut open) = (0, false);
+        for line in text.split_inclusive('\n') {
+            let content = line.trim_end_matches(['\n', '\r']);
+            if let Some(name) = content.strip_prefix("class ") {
+                let start = offset + "class ".len();
+                classes.push(((start, start + name.trim_end_matches(':').len()), offset, offset + content.len()));
+                open = true;
+            } else if content.starts_with([' ', '\t']) && !content.trim().is_empty() {
+                if let Some(class) = classes.last_mut().filter(|_| open) {
+                    class.2 = offset + content.len();
+                }
+            } else if !content.trim().is_empty() {
+                // A line that is not indented ends the class; blank lines do not.
+                open = false;
+            }
+            offset += line.len();
+        }
+        let mut symbols: Vec<Value> = defs.iter().filter(|span| !classes.iter().any(|class| span.0 > class.1 && span.0 <= class.2)).map(|span| function(*span)).collect();
+        for (name, start, end) in classes {
+            let children: Vec<Value> = defs.iter().filter(|span| span.0 > start && span.0 <= end).map(|span| function(*span)).collect();
+            symbols.push(json!({ "name": &text[name.0..name.1], "kind": 5, "range": self.range(text, (start, end)), "selectionRange": self.range(text, name), "children": children }));
+        }
         json!(symbols)
     }
 

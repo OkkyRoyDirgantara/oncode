@@ -59,6 +59,8 @@ pub enum SessionEvent {
 
 /// A single terminal: a shell process on a PTY and the emulator that displays its output.
 pub struct TerminalSession {
+    /// A program run instead of the shell, with its arguments.
+    program: Option<(String, Vec<String>)>,
     env: Env,
     session_id: SessionId,
     pub(crate) emulator: Emulator,
@@ -209,6 +211,11 @@ fn press_of(event: &KeyDownEvent) -> KeyPress {
 
 impl TerminalSession {
     pub fn new(env: Env, session_id: SessionId, number: usize, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with_program(env, session_id, number, None, window, cx)
+    }
+
+    /// A terminal that runs `program` (with its arguments) instead of the shell, under its own title.
+    pub fn with_program(env: Env, session_id: SessionId, number: usize, program: Option<(String, Vec<String>, String)>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         // Keys that do not belong to the application are forwarded to the shell, including Ctrl+W, Ctrl+S, and the like.
         oncode_ui::commands::capture_keys(
@@ -222,7 +229,8 @@ impl TerminalSession {
             session_id,
             emulator: Emulator::new(GridSize::new(80, 24)),
             id: None,
-            title: format!("Terminal {number}").into(),
+            title: program.as_ref().map_or_else(|| format!("Terminal {number}"), |(_, _, title)| title.clone()).into(),
+            program: program.map(|(program, args, _)| (program, args)),
             exited: None,
             error: None,
             input: None,
@@ -338,6 +346,7 @@ impl TerminalSession {
         self.input = Some(input_tx);
         let size = self.emulator.size();
         let (core, label) = (self.env.core.clone(), self.env.window.to_string());
+        let program = self.program.clone();
         let flow = Arc::new(FlowControl::default());
         self.flow = flow.clone();
         // The PTY id, once known: output can arrive before `term_spawn` returns.
@@ -355,7 +364,7 @@ impl TerminalSession {
                 }
                 let _ = output_tx.send(event);
             });
-            let id = term::term_spawn(&core, &label, size.cols as u16, size.rows as u16, callback).await?;
+            let id = term::term_spawn_program(&core, &label, size.cols as u16, size.rows as u16, program, callback).await?;
             let _ = pty_id.set(id);
             // A single writer per terminal so the input order is preserved.
             let writer_core = core.clone();

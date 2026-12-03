@@ -95,6 +95,14 @@ pub struct Core {
     pub tokens: Arc<FallbackStore>,
     /// Device flow logins currently waiting, keyed by user code.
     pub pending_logins: Mutex<HashMap<String, PendingLogin>>,
+    /// Where new releases are looked up (see [`crate::api::update`]); a mock server in tests.
+    update_api_base: RwLock<String>,
+    /// Open SFTP connections (see [`crate::api::sftp`]).
+    pub(crate) sftp: crate::api::sftp::SftpState,
+    /// Passwords of SFTP connections: which were answered from the keychain in the current attempt, and
+    /// what the user typed (offered for remembering once the connection works).
+    pub(crate) sftp_secrets: Mutex<SftpSecrets>,
+    data_dir: PathBuf,
 }
 
 /// The state of `settings.json` as last read or written by this app.
@@ -111,6 +119,18 @@ struct SettingsFile {
 fn file_stamp(path: &Path) -> Option<(std::time::SystemTime, u64)> {
     let meta = std::fs::metadata(path).ok()?;
     Some((meta.modified().ok()?, meta.len()))
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct SftpSecrets {
+    pub(crate) tried: std::collections::HashSet<String>,
+    pub(crate) typed: HashMap<String, String>,
+}
+
+/// A password question (not a key passphrase, a host key, or a user name).
+fn is_password_prompt(prompt: &str) -> bool {
+    let lower = prompt.to_lowercase();
+    lower.contains("password") && !lower.contains("passphrase")
 }
 
 /// One device flow login waiting for approval in the browser.
@@ -149,7 +169,25 @@ impl Core {
             lsp: Arc::new(LspManager::new()),
             tokens,
             pending_logins: Mutex::new(HashMap::new()),
+            update_api_base: RwLock::new(crate::api::update::GITHUB_API.to_string()),
+            sftp: Default::default(),
+            sftp_secrets: Mutex::new(SftpSecrets::default()),
+            data_dir: dirs.data_dir.clone(),
         })
+    }
+
+    /// Where the app keeps its data (state, backups, caches).
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    pub fn update_api_base(&self) -> String {
+        self.update_api_base.read().unwrap().clone()
+    }
+
+    /// Points the update check at another server (tests use a mock).
+    pub fn set_update_api_base(&self, base: &str) {
+        *self.update_api_base.write().unwrap() = base.to_string();
     }
 
     pub fn backups_dir(&self) -> &std::path::Path {
@@ -579,9 +617,33 @@ impl Core {
     pub(crate) async fn answer_prompt(&self, prompt: Prompt) -> Option<String> {
         match prompt {
             Prompt::Credential(request) => self.account_credential(&request).await,
-            Prompt::Askpass { prompt, repo } => self.ask_user(classify_prompt(&prompt), prompt, String::new(), repo).await,
+            Prompt::Askpass { prompt, repo, keychain } => {
+                let kind = classify_prompt(&prompt);
+                match keychain.filter(|_| kind == PromptKind::Secret && is_password_prompt(&prompt)) {
+                    Some(key) => self.sftp_password(&key, prompt, repo).await,
+                    None => self.ask_user(kind, prompt, String::new(), repo).await,
+                }
+            }
             Prompt::EditMessage { initial, repo } => self.ask_user(PromptKind::Message, String::new(), initial, repo).await,
         }
+    }
+
+    /// An SFTP connection asks for a password: the remembered one the first time in this connection attempt,
+    /// otherwise the user (and what they type is kept until the connection succeeds, so it can be remembered).
+    async fn sftp_password(&self, key: &str, prompt: String, repo: Option<PathBuf>) -> Option<String> {
+        let first_try = self.sftp_secrets.lock().unwrap().tried.insert(key.to_string());
+        if first_try {
+            let (store, id) = (self.tokens.clone(), key.to_string());
+            let stored = self.runtime.spawn_blocking(move || store.load(&id)).await.ok().and_then(Result::ok).flatten();
+            if let Some(stored) = stored {
+                return Some(stored.access_token);
+            }
+        }
+        let answer = self.ask_user(PromptKind::Secret, prompt, String::new(), repo).await;
+        if let Some(answer) = &answer {
+            self.sftp_secrets.lock().unwrap().typed.insert(key.to_string(), answer.clone());
+        }
+        answer
     }
 
     /// The login of the GitHub/GitLab account on the requested host, in git's credential format.
@@ -842,7 +904,7 @@ mod tests {
         // git builds it from the URL, so `Password for 'https://github.com'x@evil.com': ` asks for evil.com.
         let core = t.core.clone();
         let spoofed = "Password for 'https://github.com'x@evil.com': ";
-        let asking = t.core.spawn(async move { core.answer_prompt(Prompt::Askpass { prompt: spoofed.into(), repo: None }).await });
+        let asking = t.core.spawn(async move { core.answer_prompt(Prompt::Askpass { prompt: spoofed.into(), repo: None, keychain: None }).await });
         let shown = recv(&mut t.events, |e| match e {
             CoreEvent::Prompt { request, .. } => Some(request),
             _ => None,

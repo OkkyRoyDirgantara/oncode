@@ -15,6 +15,8 @@ mod gitlab;
 mod http;
 pub mod model;
 pub mod provider;
+pub mod release;
+pub mod web_links;
 mod remote;
 pub mod store;
 

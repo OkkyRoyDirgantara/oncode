@@ -103,6 +103,20 @@ fn setup(workbench: &mut Workbench, window: &mut Window, cx: &mut Context<Workbe
         .category("Terminal")
         .key("Mod+Shift+`"),
     );
+    // `{ "title", "program", "args" }`: a terminal that runs a program instead of the shell (e.g. ssh for
+    // SFTP's "Open SSH in Terminal"). Hidden: other features run it.
+    workbench.register_command(
+        Command::new("terminal.runProgram", "Run Program in Terminal", with_panel(|workbench, terminal, args, window, cx| {
+            let Some(program) = args.get("program").and_then(Value::as_str).filter(|p| !p.is_empty()) else { return };
+            let title = args.get("title").and_then(Value::as_str).unwrap_or(program).to_string();
+            let arguments: Vec<String> = args.get("args").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+            let program = program.to_string();
+            workbench.show_panel(PANEL_ID, cx);
+            terminal.update(cx, |terminal, cx| terminal.new_program_session(&title, &program, arguments, window, cx));
+        }))
+        .category("Terminal")
+        .hidden(),
+    );
     workbench.register_command(
         Command::new("terminal.split", "Split Terminal", with_panel(split))
             .category("Terminal")

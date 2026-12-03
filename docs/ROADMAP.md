@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Proposed |
+| **Status** | Implemented (all phases), not released yet. Where the code differs from the design below is listed in [section 14](#14-implementation-notes) |
 | **Date** | December 3, 2026 |
 | **Builds on** | [Design v1.0 (native)](DESIGN.md) and the [roadmap for v0.3](archive/ROADMAP-v0.3.md). Both are implemented and released as v0.3.0 |
 | **Scope** | The features planned for v0.4, in phases, with a design for each. Candidates for later releases are listed without a design |
@@ -34,6 +34,7 @@ Code references use a file path and a symbol name, not line numbers, so they sta
 11. [Not Planned, or Needs the Project Owner](#11-not-planned-or-needs-the-project-owner)
 12. [Open Questions](#12-open-questions)
 13. [Changes to the Design Document](#13-changes-to-the-design-document)
+14. [Implementation Notes](#14-implementation-notes)
 
 ---
 
@@ -767,3 +768,28 @@ As each feature lands:
 - where the code differs from the design above, the difference is listed in a new "Implementation Notes" section here, as in the [v0.3 roadmap](archive/ROADMAP-v0.3.md#12-implementation-notes).
 
 The design document keeps describing what the code does; this document keeps describing what is planned.
+
+---
+
+## 14. Implementation Notes
+
+All phases are implemented, with unit tests, headless view tests, and, for SFTP, tests against a private `sshd`. The open questions were decided as recommended (the `.deb` `Maintainer:` field is still the owner's to fill in). Where the code differs from the designs above:
+
+| Item | Design | Implementation | Reason |
+|---|---|---|---|
+| Phase 0 | `repository` in `[workspace.package]` | Also `repository.workspace = true` in every crate | `env!("CARGO_PKG_REPOSITORY")` is empty in a crate that does not inherit it |
+| New-version notice ([P1](#4-phase-1-new-version-notification)) | A notification with buttons | As designed, through a new general helper `overlay::notify` (title, message, buttons); the setting is in Settings → Files, next to the startup settings. The automatic check records its time before asking | A failing check (offline, rate limit) is not repeated at every launch |
+| Which remote ([P2](#5-phase-2-open-on-remote-and-copy-permalink)) | `RepoSnapshot.upstream` | `Repo::upstream_name` (`git rev-parse @{upstream}`) | The link is built in the core, where no snapshot is at hand |
+| Explorer items ([P2](#5-phase-2-open-on-remote-and-copy-permalink), [P6](#9-phase-6-sftp-sync-and-deploy)) | Items in the Explorer menu | A general list of other features' commands in `build_menu` (`FILE_COMMANDS`, `FOLDER_COMMANDS`), shown when registered in the window; file tabs got the same (`FILE_TAB_COMMANDS`: Reveal in Explorer View, SFTP: Reveal in Remote Explorer) | No dependency from the Explorer on Git or SFTP |
+| Selected lines ([P2](#5-phase-2-open-on-remote-and-copy-permalink)) | As in Line History | One helper, `remote_links::selected_lines`, now used by both | A selection that ran past the end of the file counted one line too many |
+| PR tab and diffs ([P4](#7-phase-4-pull-request-tab)) | — | A PR tab opened as a preview is pinned before it opens a diff | The diff (also a preview) replaced the PR tab, an older bug that the commit list made visible |
+| Comments in the diff ([P4](#72-review-comments-inside-the-diff)) | A provider registry | `oncode_ui_diff::extras` (blocks under lines, gutter markers, the "+" handler), general for any feature | — |
+| PR view tests ([P4](#7-phase-4-pull-request-tab)) | `url.<path>.insteadOf` | The mock server also serves a bare repository over git's "dumb" HTTP protocol | `git remote -v` shows the rewritten URL, so the forge was no longer recognized |
+| Breadcrumbs ([P5](#82-breadcrumbs)) | gpui-kit `Breadcrumb` | A row drawn by OnCode, with ids per part | The component's items have no ids that tests (or a stable layout) can use |
+| Symbols ([P5](#81-symbol-ranges-and-a-shared-cache)) | — | `SymbolItem.extent` (`SymbolExtent`); the cache `editor::document_symbols` is also refreshed when a language server becomes ready | Until then the breadcrumbs and Outline use the text patterns |
+| Remembered SFTP passwords ([P6](#93-connection)) | A checkbox in the password dialog | After a connection worked with a typed password, a notification offers **Remember**; "SFTP: Forget Saved Password" removes it. Stored in the same keychain store as forge tokens, under `sftp:user@host[:port]` | The password dialog is shared with Git's prompts |
+| Diff with Remote ([P6](#97-diff-with-remote-and-remote-explorer)) | A text-pair input in the diff view | `DiffSource::Files { left, right, … }`: two files on disk, read without a repository | The diff view keeps one loading path; it also works in folders that are not Git repositories |
+| Open SSH in Terminal ([P6](#97-diff-with-remote-and-remote-explorer)) | `TerminalPanel` starts a program | As designed, reached through the hidden command `terminal.runProgram`; in the Remote Explorer it is a button in its title and the menu of the empty space below the list | The SFTP crate does not depend on the terminal crate |
+| Remote folder check ([P6](#93-connection)) | `canonicalize` | `canonicalize`, then a check that the folder exists | OpenSSH's server resolves paths that do not exist |
+| Test server ([P6](#910-tests-and-screenshots)) | The sshd of the Source Control tests | `oncode_sftp::testing::TestSshd` (feature `test-support`): sshd with `internal-sftp`, reached through an `ssh` wrapper with its own config | Shared by the backend, core, and view tests |
+

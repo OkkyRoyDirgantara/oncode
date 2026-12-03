@@ -11,8 +11,9 @@ use gpui_kit::{
     anchored, canvas, deferred, div, font, point, px, relative, size, AnyElement, App, AppContext as _, Bounds, ContentMask, Context, Anchor, Entity, EntityInputHandler as _,
     FocusHandle, Focusable, FontWeight, Global, HighlightStyle, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels, Point, Render, SharedString,
     TestSupportExt as _,
-    Styled as _, StyledText, Subscription, Task, TextAlign, TextRun, Window,
+    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task, TextAlign, TextRun, Window,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use oncode_core::settings::EditorSettings;
 
 use super::buffer::{AnnotationColumn, Buffer, BufferEvent, BufferStatus, Buffers, BuffersEvent, Reveal};
@@ -66,8 +67,13 @@ pub struct FileView {
     pub(crate) occurrences: Option<super::occurrences::Tracker>,
     /// The lines painted in the annotation column in the last frame, with their top (for clicks).
     annotation_rows: Rc<RefCell<Vec<(u32, Pixels)>>>,
+    /// Reading the file's symbols again (for the breadcrumbs and the Outline view), a little after an edit.
+    _symbols: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
+
+/// How long after an edit the symbols are read again: not while every key is typed.
+const SYMBOLS_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// Width of the annotation column (e.g. blame) to the left of the editor.
 const ANNOTATION_WIDTH: f32 = 260.;
@@ -156,11 +162,21 @@ impl FileView {
             buffers.update(cx, |buffers, cx| buffers.editor_created(buffer.clone(), state.clone(), cx));
         }
 
+        let symbol_cache = super::document_symbols::symbol_cache(cx);
         let mut subscriptions = vec![
             cx.observe(&buffer, |_, _, cx| cx.notify()),
             cx.subscribe_in(&buffer, window, |this, _, event: &BufferEvent, window, cx| match event {
-                BufferEvent::Loaded => this.apply_reveal(window, cx),
+                BufferEvent::Loaded => {
+                    this.apply_reveal(window, cx);
+                    this.refresh_symbols(false, window, cx);
+                }
+                BufferEvent::Saved => this.refresh_symbols(false, window, cx),
+                BufferEvent::Edited => this.refresh_symbols(true, window, cx),
                 BufferEvent::ConfigChanged => this.apply_indentation(cx),
+            }),
+            cx.subscribe_in(&symbol_cache, window, |this, _, event: &super::document_symbols::SymbolCacheEvent, window, cx| match event {
+                super::document_symbols::SymbolCacheEvent::Changed(id) if *id == this.buffer.entity_id() => cx.notify(),
+                super::document_symbols::SymbolCacheEvent::Stale => this.refresh_symbols(false, window, cx),
                 _ => {}
             }),
             cx.subscribe_in(&buffers, window, |this, _, event: &BuffersEvent, window, cx| match event {
@@ -190,7 +206,7 @@ impl FileView {
             }));
         }
 
-        let mut this = Self { env, buffers, buffer, state, image, settings, painted_hint: Rc::default(), occurrences: None, annotation_rows: Rc::default(), _subscriptions: subscriptions };
+        let mut this = Self { env, buffers, buffer, state, image, settings, painted_hint: Rc::default(), occurrences: None, annotation_rows: Rc::default(), _symbols: Task::ready(()), _subscriptions: subscriptions };
         // `Workbench` is borrowed while tabs are built; the settings are read afterwards.
         cx.defer_in(window, |this, window, cx| {
             if let Some(workbench) = this.env.workbench.upgrade() {
@@ -198,9 +214,97 @@ impl FileView {
                 this.apply_settings(settings, window, cx);
             }
             this.apply_reveal(window, cx);
+            // A second view of a file that is already loaded gets no `Loaded` event.
+            if this.buffer.read(cx).is_ready() {
+                this.refresh_symbols(false, window, cx);
+            }
         });
         this.apply_reveal(window, cx);
         this
+    }
+
+    /// Reads the file's symbols again, after [`SYMBOLS_DELAY`] when `later` (an edit).
+    fn refresh_symbols(&mut self, later: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.image.is_some() {
+            return;
+        }
+        self._symbols = cx.spawn_in(window, async move |this, cx| {
+            if later {
+                cx.background_executor().timer(SYMBOLS_DELAY).await;
+            }
+            let Ok(task) = this.update_in(cx, |this, window, cx| super::document_symbols::refresh(&this.buffer, window, cx)) else { return };
+            task.await;
+        });
+    }
+
+    /// The cursor's line (from 1) and column (characters, from 0).
+    pub(crate) fn cursor_position(&self, cx: &App) -> (u32, u32) {
+        let state = self.state.read(cx);
+        let text = state.text();
+        let offset = state.cursor().min(text.len());
+        let row = text.offset_to_point(offset).row;
+        let column = text.offset_to_char_index(offset) - text.offset_to_char_index(text.line_start_offset(row));
+        (row as u32 + 1, column as u32)
+    }
+
+    /// The symbols that contain the cursor, outermost first: (name, line, column).
+    pub fn breadcrumb_symbols(&self, cx: &App) -> Vec<(String, u32, u32)> {
+        let Some(symbols) = super::document_symbols::symbols_of(&self.buffer, cx) else { return Vec::new() };
+        let (line, column) = self.cursor_position(cx);
+        super::goto_symbol::symbols_at(&symbols.items, line, column).into_iter().map(|item| (item.name.clone(), item.line, item.column)).collect()
+    }
+
+    /// The row above the editor: the file's path (each part reveals itself in the Explorer) and the symbols
+    /// that contain the cursor (each opens Go to Symbol with itself highlighted).
+    fn breadcrumbs(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        if !self.settings.breadcrumbs {
+            return None;
+        }
+        let theme = cx.theme();
+        let path = self.buffer.read(cx).path().to_string();
+        let root = self.env.root_string();
+        let relative = super::relative_to(root.as_deref(), &path);
+        let base = if relative == path { None } else { root.clone() };
+        let mut parts: Vec<gpui_kit::AnyElement> = Vec::new();
+        let separator = |cx: &App| div().px_1().text_color(cx.theme().muted_foreground.opacity(0.6)).child("›").into_any_element();
+        let segments: Vec<&str> = relative.split('/').filter(|s| !s.is_empty()).collect();
+        let mut prefix = base.clone().unwrap_or_default();
+        for (index, segment) in segments.iter().enumerate() {
+            if index > 0 {
+                parts.push(separator(cx));
+            }
+            prefix = if prefix.is_empty() { (*segment).to_string() } else { format!("{prefix}/{segment}") };
+            let target = if base.is_some() { prefix.clone() } else { String::new() };
+            let last = index + 1 == segments.len();
+            parts.push(
+                div()
+                    .id(SharedString::from(format!("breadcrumb-path-{index}")))
+                    .test_support()
+                    .text_color(if last { theme.foreground } else { theme.muted_foreground })
+                    .when(!target.is_empty(), |el| {
+                        el.cursor_pointer().hover(|style| style.text_color(theme.foreground)).on_click(move |_, window, cx| crate::execute("explorer.revealInExplorer", serde_json::json!([target.clone()]), window, cx))
+                    })
+                    .child(SharedString::from(segment.to_string()))
+                    .into_any_element(),
+            );
+        }
+        let view = cx.entity();
+        for (index, (name, line, column)) in self.breadcrumb_symbols(cx).into_iter().enumerate() {
+            parts.push(separator(cx));
+            let (view, buffer, state) = (view.clone(), self.buffer.clone(), self.state.clone());
+            parts.push(
+                div()
+                    .id(SharedString::from(format!("breadcrumb-symbol-{index}")))
+                    .test_support()
+                    .text_color(theme.foreground)
+                    .cursor_pointer()
+                    .hover(|style| style.underline())
+                    .on_click(move |_, window, cx| super::goto_symbol::goto_symbol_in_editor_selecting(view.clone(), buffer.clone(), state.clone(), Some((line, column)), window, cx))
+                    .child(SharedString::from(name))
+                    .into_any_element(),
+            );
+        }
+        Some(h_flex().id("breadcrumbs").test_support().w_full().flex_none().h(px(22.)).px_3().text_xs().overflow_hidden().whitespace_nowrap().border_b_1().border_color(theme.border.opacity(0.5)).children(parts).into_any_element())
     }
 
     pub fn buffer(&self) -> &Entity<Buffer> {
@@ -491,10 +595,21 @@ impl Render for FileView {
                                 this.buffers.update(cx, |buffers, cx| buffers.set_signature(state, None, cx));
                             }
                         }))
-                        .child(Editor::new(&self.state).readonly(read_only).bordered(false).p_0().h(relative(1.)).font_family(font).text_size(font_size))
+                        .child({
+                            let state = self.state.clone();
+                            Editor::new(&self.state)
+                                .readonly(read_only)
+                                .bordered(false)
+                                .p_0()
+                                .h(relative(1.))
+                                .font_family(font)
+                                .text_size(font_size)
+                                .context_menu(move |menu, window, cx| super::context_menu::build(&state, menu, window, cx))
+                        })
                         .children(hint)
                         .children(signature);
-                    h_flex().size_full().children(annotations).child(editor).into_any_element()
+                    let breadcrumbs = self.breadcrumbs(cx);
+                    v_flex().size_full().children(breadcrumbs).child(h_flex().w_full().flex_1().min_h_0().children(annotations).child(editor)).into_any_element()
                 }
             },
         };

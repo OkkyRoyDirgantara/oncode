@@ -90,6 +90,22 @@ pub const REVEAL_LABEL: &str = if cfg!(target_os = "macos") {
 };
 
 /// The command palette label for the file in the active tab.
+/// Commands of other features in the menu of a file (label, command id).
+const FILE_COMMANDS: &[(&str, &str)] = &[
+    ("Open on Remote", "git.openFileOnRemote"),
+    ("SFTP: Upload", "sftp.upload"),
+    ("SFTP: Download", "sftp.download"),
+    ("SFTP: Diff with Remote", "sftp.diffWithRemote"),
+    ("SFTP: Reveal in Remote Explorer", "sftp.revealInRemoteExplorer"),
+];
+/// Commands of other features in the menu of a folder.
+const FOLDER_COMMANDS: &[(&str, &str)] = &[
+    ("SFTP: Sync Local → Remote", "sftp.syncLocalToRemote"),
+    ("SFTP: Sync Remote → Local", "sftp.syncRemoteToLocal"),
+    ("SFTP: Upload Folder", "sftp.uploadFolder"),
+    ("SFTP: Download Folder", "sftp.downloadFolder"),
+];
+
 pub const REVEAL_ACTIVE_LABEL: &str = if cfg!(target_os = "macos") {
     "Reveal Active File in Finder"
 } else if cfg!(windows) {
@@ -1075,7 +1091,25 @@ impl Explorer {
 
     // ----- Context menu -----
 
-    fn build_menu(this: &WeakEntity<Self>, mut menu: PopupMenu, cx: &App) -> PopupMenu {
+    /// Items for commands of other features (Git, SFTP), shown only when the command is registered in this
+    /// window. Each command gets the entry's absolute path as its only argument.
+    fn contributed_items(mut menu: PopupMenu, commands: &[(&str, &'static str)], path: &str, window: &Window, cx: &App) -> PopupMenu {
+        let available: Vec<_> = commands.iter().filter_map(|(label, id)| oncode_ui::commands::get(id, window, cx).map(|command| (*label, *id, command))).collect();
+        if available.is_empty() {
+            return menu;
+        }
+        menu = menu.separator();
+        for (label, id, command) in available {
+            let enabled = command.when.as_ref().is_none_or(|when| when(window, cx));
+            let path = path.to_string();
+            menu = menu.item(PopupMenuItem::new(label.to_string()).disabled(!enabled).on_click(move |_, window, cx| {
+                oncode_ui::execute(id, serde_json::json!([path.clone()]), window, cx);
+            }));
+        }
+        menu
+    }
+
+    fn build_menu(this: &WeakEntity<Self>, mut menu: PopupMenu, window: &Window, cx: &App) -> PopupMenu {
         let Some(explorer) = this.upgrade() else { return menu };
         let (root, entry) = {
             let explorer = explorer.read(cx);
@@ -1107,7 +1141,8 @@ impl Explorer {
                 let (new_file_dir, new_folder_dir) = (dir.clone(), dir);
                 let (rename, delete) = (entry.clone(), entry.clone());
                 let (copy, copy_relative, reveal) = (entry.path.clone(), entry.path.clone(), entry.path.clone());
-                menu.item(item("New File…", Box::new(move |this, window, cx| this.new_entry(EntryKind::File, Some(new_file_dir.clone()), window, cx))))
+                let contributed = if entry.is_dir { FOLDER_COMMANDS } else { FILE_COMMANDS };
+                let menu = menu.item(item("New File…", Box::new(move |this, window, cx| this.new_entry(EntryKind::File, Some(new_file_dir.clone()), window, cx))))
                     .item(item("New Folder…", Box::new(move |this, window, cx| this.new_entry(EntryKind::Folder, Some(new_folder_dir.clone()), window, cx))))
                     .separator()
                     .item(item("Rename…", Box::new(move |this, window, cx| this.rename_entry(rename.clone(), window, cx))))
@@ -1115,7 +1150,8 @@ impl Explorer {
                     .separator()
                     .item(item(REVEAL_LABEL, Box::new(move |this, _, cx| this.reveal_in_file_manager(&reveal, cx))))
                     .item(item("Copy Path", Box::new(move |this, _, cx| this.copy_path(&copy, false, cx))))
-                    .item(item("Copy Relative Path", Box::new(move |this, _, cx| this.copy_path(&copy_relative, true, cx))))
+                    .item(item("Copy Relative Path", Box::new(move |this, _, cx| this.copy_path(&copy_relative, true, cx))));
+                Self::contributed_items(menu, contributed, &entry.path, window, cx)
             }
             None => {
                 let (new_file_dir, new_folder_dir) = (root.clone(), root);
@@ -1377,7 +1413,7 @@ impl Explorer {
                 }
             }))
             .child(body)
-            .context_menu(move |menu, _, cx| Self::build_menu(&this, menu, cx))
+            .context_menu(move |menu, window, cx| Self::build_menu(&this, menu, window, cx))
             .into_any_element()
     }
 }

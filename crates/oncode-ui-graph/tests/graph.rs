@@ -253,6 +253,97 @@ async fn line_history_of_the_cursor_line(cx: &mut TestAppContext) {
     assert_eq!(listed(&tab, cx), ["Change line 2", "Add f"]);
 }
 
+/// Copy Permalink links the selected lines at HEAD's commit on GitHub; the editor's lines are mapped to the
+/// committed file first (here an unsaved line was added above them).
+#[gpui_kit::test]
+async fn copy_permalink_links_the_selected_lines_at_head(cx: &mut TestAppContext) {
+    let app = TestApp::new(cx);
+    cx.update(oncode_ui_graph::init);
+    let project = app.git_project(&[("README.md", "# Project\n"), ("src/f.txt", "a\nb\nc\n")]);
+    git(&project, &["remote", "add", "origin", "https://github.com/acme/app.git"]);
+    let head = git(&project, &["rev-parse", "HEAD"]).trim().to_string();
+    git(&project, &["update-ref", "refs/remotes/origin/main", &head]);
+    let window = app.open(Some(&project), cx).await;
+    let workbench = window.workbench(cx);
+    window.wait_until(cx, "graph store", |_, cx| oncode_ui_graph::graph_store(workbench.read(cx)).is_some()).await;
+    let path = project.join("src/f.txt").to_string_lossy().into_owned();
+    window.update(cx, |window, cx| workbench.update(cx, |w, cx| oncode_ui::editor::open_file(w, oncode_ui::editor::OpenFile::new(&path), window, cx)));
+    window.wait_until(cx, "f.txt loaded", |_, cx| oncode_ui::editor::active_file(workbench.read(cx), cx).is_some_and(|(_, b, _)| b.read(cx).is_ready())).await;
+    let state = cx.update(|cx| oncode_ui::editor::active_file(workbench.read(cx), cx).unwrap().2);
+    window.update(cx, |window, cx| {
+        window.render_frame(cx);
+        window.input("new\n", cx);
+    });
+    cx.run_until_parked();
+    // Editor lines 2-3 ("a", "b") are lines 1-2 at HEAD.
+    cx.update(|cx| state.update(cx, |state, cx| state.set_selected_range(4..7, cx)));
+    assert!(window.run_command(cx, "git.copyPermalink"));
+    let expected = format!("https://github.com/acme/app/blob/{head}/src/f.txt#L1-L2");
+    window.wait_until(cx, "link on the clipboard", |_, cx| cx.read_from_clipboard().and_then(|c| c.text()).as_deref() == Some(expected.as_str())).await;
+}
+
+/// Moves the pointer onto a menu item and clicks it. The title bar has menus with the same names; the
+/// open popup menu is drawn last, so its item is the last match.
+fn click_label(window: &TestWindow, cx: &mut TestAppContext, label: &str) {
+    use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
+    let item = window.update(cx, |window, cx| {
+        window.render_frame(cx);
+        window.find_all_by_label(label).last().unwrap_or_else(|| panic!("no menu item {label}")).bounds().center()
+    });
+    window.update(cx, |window, cx| {
+        window.pointer_move(item, None, cx);
+        window.pointer_down(item, gpui_kit::MouseButton::Left, cx);
+        window.pointer_up(item, gpui_kit::MouseButton::Left, cx);
+    });
+    cx.run_until_parked();
+}
+
+/// The editor's right-click menu: a click on line 2 moves the cursor there, and Git → Line History shows
+/// that line's history.
+#[gpui_kit::test]
+async fn the_editor_context_menu_runs_line_history_for_the_clicked_line(cx: &mut TestAppContext) {
+    use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
+    let app = TestApp::new(cx);
+    cx.update(oncode_ui_graph::init);
+    let project = app.git_project(&[("README.md", "# Project\n")]);
+    for (content, message) in [("a\nb\nc\n", "Add f"), ("a\nB\nc\n", "Change line 2"), ("A\nB\nc\n", "Change line 1")] {
+        std::fs::write(project.join("f.txt"), content).unwrap();
+        git(&project, &["add", "-A"]);
+        git(&project, &["commit", "-q", "-m", message]);
+    }
+    let window = app.open(Some(&project), cx).await;
+    let workbench = window.workbench(cx);
+    window.wait_until(cx, "graph store", |_, cx| oncode_ui_graph::graph_store(workbench.read(cx)).is_some()).await;
+    let path = project.join("f.txt").to_string_lossy().into_owned();
+    window.update(cx, |window, cx| workbench.update(cx, |w, cx| oncode_ui::editor::open_file(w, oncode_ui::editor::OpenFile::new(&path), window, cx)));
+    window.wait_until(cx, "f.txt loaded", |_, cx| oncode_ui::editor::active_file(workbench.read(cx), cx).is_some_and(|(_, b, _)| b.read(cx).is_ready())).await;
+    let state = cx.update(|cx| oncode_ui::editor::active_file(workbench.read(cx), cx).unwrap().2);
+    window.update(cx, |window, cx| window.render_frame(cx));
+    let line_two = cx.update(|cx| state.read(cx).range_to_bounds(&(2..3)).expect("line 2 is laid out")).center();
+    window.update(cx, |window, cx| {
+        window.pointer_move(line_two, None, cx);
+        window.pointer_down(line_two, gpui_kit::MouseButton::Right, cx);
+        window.pointer_up(line_two, gpui_kit::MouseButton::Right, cx);
+    });
+    cx.run_until_parked();
+    let cursor = cx.update(|cx| state.read(cx).selected_range().start);
+    assert!((2..=3).contains(&cursor), "the cursor moved to the clicked line (offset {cursor})");
+    let has_items = window.update(cx, |window, cx| {
+        window.render_frame(cx);
+        window.try_find_by_label("Go to Definition").is_some() && window.try_find_by_label("Command Palette…").is_some()
+    });
+    assert!(has_items, "the menu shows OnCode's commands");
+    click_label(&window, cx, "Git");
+    click_label(&window, cx, "Line History");
+    window
+        .wait_until(cx, "line history tab", |_, cx| {
+            workbench.read(cx).active_content().and_then(|c| c.as_any().downcast_ref::<ViewTab<GraphTab>>().map(|t| t.0.clone())).is_some_and(|tab| !tab.read(cx).is_loading() && !tab.read(cx).rows().is_empty())
+        })
+        .await;
+    let tab = cx.update(|cx| workbench.read(cx).active_content().and_then(|c| c.as_any().downcast_ref::<ViewTab<GraphTab>>().map(|t| t.0.clone())).unwrap());
+    assert_eq!(listed(&tab, cx), ["Change line 2", "Add f"]);
+}
+
 /// Clicks a dialog button once it is shown.
 async fn click_when_shown(window: &TestWindow, cx: &mut TestAppContext, id: &str) {
     for _ in 0..300 {

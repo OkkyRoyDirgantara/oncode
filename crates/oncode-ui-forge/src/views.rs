@@ -237,6 +237,10 @@ pub struct PullRequestTab {
     sending: bool,
     /// How many times the detail was fetched again while the merge state was still being checked.
     merge_polls: u8,
+    /// The commit whose files are shown in the commit list.
+    expanded_commit: Option<String>,
+    /// The files of commits opened in the commit list: `Err` holds why they could not be read.
+    commit_files: std::collections::HashMap<String, Result<Vec<oncode_git::CommitFile>, String>>,
     _load: Task<()>,
     _poll: Task<()>,
     _files: Task<()>,
@@ -264,6 +268,8 @@ impl PullRequestTab {
             delete_branch: true,
             sending: false,
             merge_polls: 0,
+            expanded_commit: None,
+            commit_files: Default::default(),
             _load: Task::ready(()),
             _poll: Task::ready(()),
             _files: Task::ready(()),
@@ -297,7 +303,91 @@ impl PullRequestTab {
     /// Adds a line comment to the review being written.
     pub fn add_pending_comment(&mut self, comment: NewReviewComment, cx: &mut Context<Self>) {
         self.pending.push(comment);
+        oncode_ui_diff::extras::refresh_extras(cx);
         cx.notify();
+    }
+
+    pub fn remove_pending_comment(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.pending.len() {
+            self.pending.remove(index);
+            oncode_ui_diff::extras::refresh_extras(cx);
+            cx.notify();
+        }
+    }
+
+    /// The path a changed file had before it was renamed.
+    pub fn orig_path_of(&self, path: &str) -> Option<String> {
+        match &self.files {
+            FilesState::Ready(files) => files.files.iter().find(|f| f.path == path).and_then(|f| f.orig_path.clone()),
+            _ => None,
+        }
+    }
+
+    /// The PR's commits (oldest first), once fetched.
+    pub fn commits(&self) -> Option<&[oncode_git::Commit]> {
+        match &self.files {
+            FilesState::Ready(files) => Some(&files.commits),
+            _ => None,
+        }
+    }
+
+    /// The fetched head differs from the head the server reports: someone pushed after the changes were
+    /// fetched, so line comments could land on the wrong lines.
+    fn head_moved(&self) -> bool {
+        match (&self.files, self.ready()) {
+            (FilesState::Ready(files), Some(detail)) => !detail.pull_request.head_sha.is_empty() && files.head_oid != detail.pull_request.head_sha,
+            _ => false,
+        }
+    }
+
+    /// Shows or hides the files of a commit in the commit list (read the first time).
+    fn toggle_commit(&mut self, oid: String, cx: &mut Context<Self>) {
+        if self.expanded_commit.as_deref() == Some(oid.as_str()) {
+            self.expanded_commit = None;
+            cx.notify();
+            return;
+        }
+        self.expanded_commit = Some(oid.clone());
+        cx.notify();
+        if self.commit_files.contains_key(&oid) {
+            return;
+        }
+        let (core, root) = (self.env.core.clone(), self.params.root.clone());
+        let read = oid.clone();
+        let task = spawn_core(cx, async move { git_api::git_commit_detail(&core, root, read).await });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.commit_files.insert(oid, result.map(|detail| detail.files).map_err(|error| error.message));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Opens a diff from this tab. The tab is kept first: it may itself be a preview tab, which the diff
+    /// (also a preview) would otherwise replace.
+    fn open_diff_from_tab(request: oncode_ui_diff::DiffRequest, window: &mut Window, cx: &mut App) {
+        let Some(workbench) = Workbench::for_window(window, cx) else { return };
+        workbench.update(cx, |workbench, cx| {
+            let active = workbench.model().active().filter(|(_, tab)| tab.kind == crate::logic::PR_TAB_KIND && tab.preview).map(|(_, tab)| tab.id.clone());
+            if let Some(id) = active {
+                workbench.pin_tab(&id, cx);
+            }
+            oncode_ui_diff::open_diff(workbench, request, window, cx);
+        });
+    }
+
+    /// Opens a file of one commit of the PR.
+    fn open_commit_file_diff(&self, oid: &str, file: &oncode_git::CommitFile, window: &mut Window, cx: &mut App) {
+        let request = oncode_ui_diff::DiffRequest {
+            root: self.params.root.clone(),
+            path: file.path.clone(),
+            orig_path: file.orig_path.clone(),
+            source: oncode_git::DiffSource::Commit { oid: oid.to_string(), parent: None },
+            preview: true,
+        };
+        Self::open_diff_from_tab(request, window, cx);
     }
 
     /// Fetches the head into a hidden ref and compares it with the target branch (needs a trusted folder: it runs git).
@@ -312,9 +402,14 @@ impl PullRequestTab {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.files = match result {
-                    Ok(files) => FilesState::Ready(files),
+                    Ok(files) => {
+                        // The diffs of these files show this tab's review comments.
+                        crate::review_extras::track(&this.params.root, &files.base, &files.head, cx.weak_entity(), cx);
+                        FilesState::Ready(files)
+                    }
                     Err(error) => FilesState::Failed(error.message),
                 };
+                oncode_ui_diff::extras::refresh_extras(cx);
                 cx.notify();
             });
         });
@@ -328,6 +423,7 @@ impl PullRequestTab {
             let _ = this.update(cx, |this, cx| {
                 // Comments are extra: a failure (e.g. no permission) leaves the list empty.
                 this.comments = result.unwrap_or_default();
+                oncode_ui_diff::extras::refresh_extras(cx);
                 cx.notify();
             });
         });
@@ -485,9 +581,7 @@ impl PullRequestTab {
             source: oncode_git::DiffSource::Range { from: files.base.clone(), to: files.head.clone() },
             preview: true,
         };
-        if let Some(workbench) = Workbench::for_window(window, cx) {
-            workbench.update(cx, |workbench, cx| oncode_ui_diff::open_diff(workbench, request, window, cx));
-        }
+        Self::open_diff_from_tab(request, window, cx);
     }
 
     /// Add Line Comment: which file, which line, and the comment; kept until the review is submitted.
@@ -514,7 +608,10 @@ impl PullRequestTab {
                         };
                         let Ok(body) = cx.update(|window, cx| overlay::prompt_text(TextPrompt::new(format!("{path}:{line}"), "Add to Review").placeholder("Your comment"), window, cx)) else { return };
                         let Some(body) = body.await.filter(|b| !b.trim().is_empty()) else { return };
-                        let _ = entity.update(cx, |this, cx| this.add_pending_comment(NewReviewComment { path, line, side, body }, cx));
+                        let _ = entity.update(cx, |this, cx| {
+                            let orig_path = this.orig_path_of(&path);
+                            this.add_pending_comment(NewReviewComment { path, line, side, body, orig_path }, cx)
+                        });
                     })
                     .detach();
             },
@@ -527,6 +624,10 @@ impl PullRequestTab {
     fn submit_review(&mut self, event: ReviewEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(detail) = self.ready() else { return };
         if self.sending {
+            return;
+        }
+        if self.head_moved() && !self.pending.is_empty() {
+            overlay::toast_warning("New commits were pushed after the changes were loaded. Refresh before sending line comments.", window, cx);
             return;
         }
         let commit_id = detail.pull_request.head_sha.clone();
@@ -564,7 +665,7 @@ impl PullRequestTab {
         .detach();
     }
 
-    fn reply(&mut self, thread: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn reply(&mut self, thread: String, window: &mut Window, cx: &mut Context<Self>) {
         let answer = overlay::prompt_text(TextPrompt::new("Reply", "Reply").placeholder("Your reply"), window, cx);
         let (core, params) = (self.env.core.clone(), self.params.clone());
         cx.spawn_in(window, async move |this, cx| {
@@ -673,6 +774,65 @@ impl PullRequestTab {
             );
         }
 
+        // Commits, oldest first; a click shows the commit's files.
+        if let FilesState::Ready(files) = &self.files {
+            if !files.commits.is_empty() {
+                let shown = files.commits.len();
+                let total = (detail.commits as usize).max(shown);
+                column = column.child(heading(format!("Commits ({total})")));
+                let now = crate::util::now_seconds();
+                let mut list = v_flex().gap_0p5();
+                for (index, commit) in files.commits.iter().enumerate() {
+                    let oid = commit.oid.clone();
+                    let expanded = self.expanded_commit.as_deref() == Some(commit.oid.as_str());
+                    list = list.child(
+                        h_flex()
+                            .id(SharedString::from(format!("forge-pr-commit-{index}")))
+                            .test_support()
+                            .gap_2()
+                            .px_1()
+                            .rounded(theme.radius)
+                            .cursor_pointer()
+                            .hover(|style| style.bg(theme.list_hover))
+                            .child(Icon::new(if expanded { Lucide::ChevronDown } else { Lucide::ChevronRight }).xsmall().text_color(theme.muted_foreground))
+                            .child(div().font_family(theme.mono_font_family.clone()).text_xs().text_color(theme.muted_foreground).child(SharedString::from(commit.oid.get(..7).unwrap_or(&commit.oid).to_string())))
+                            .child(div().flex_1().min_w_0().truncate().child(SharedString::from(commit.subject.clone())))
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(SharedString::from(format!("{} · {}", commit.author.name, relative_time(commit.author.time as f64, now)))))
+                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_commit(oid.clone(), cx))),
+                    );
+                    if expanded {
+                        let body: AnyElement = match self.commit_files.get(&commit.oid) {
+                            None => h_flex().ml_6().gap_2().child(Spinner::new().xsmall()).into_any_element(),
+                            Some(Err(message)) => div().ml_6().text_xs().text_color(theme.danger).child(SharedString::from(message.clone())).into_any_element(),
+                            Some(Ok(commit_files)) => v_flex()
+                                .ml_6()
+                                .gap_0p5()
+                                .children(commit_files.iter().enumerate().map(|(file_index, file)| {
+                                    let (oid, file) = (commit.oid.clone(), file.clone());
+                                    h_flex()
+                                        .id(SharedString::from(format!("forge-pr-commit-file-{index}-{file_index}")))
+                                        .test_support()
+                                        .gap_2()
+                                        .px_1()
+                                        .rounded(theme.radius)
+                                        .cursor_pointer()
+                                        .hover(|style| style.bg(theme.list_hover))
+                                        .child(div().w(px(14.)).text_xs().text_color(theme.muted_foreground).child(change_letter(file.kind)))
+                                        .child(div().flex_1().min_w_0().truncate().text_xs().child(SharedString::from(file.path.clone())))
+                                        .on_click(cx.listener(move |this, _, window, cx| this.open_commit_file_diff(&oid, &file, window, cx)))
+                                }))
+                                .into_any_element(),
+                        };
+                        list = list.child(body);
+                    }
+                }
+                if total > shown {
+                    list = list.child(div().text_xs().text_color(theme.muted_foreground).child(SharedString::from(format!("and {} more", total - shown))));
+                }
+                column = column.child(list);
+            }
+        }
+
         // Changed files.
         let count_for = |path: &str| self.comments.iter().filter(|c| c.path == path).count();
         let files: AnyElement = match &self.files {
@@ -737,6 +897,18 @@ impl PullRequestTab {
 
         // The review being written.
         let files_ready = matches!(self.files, FilesState::Ready(_));
+        if self.head_moved() {
+            column = column.child(
+                h_flex()
+                    .id("forge-pr-head-moved")
+                    .test_support()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(theme.warning)
+                    .child(div().flex_1().child("New commits were pushed after the changes were loaded: refresh before sending line comments."))
+                    .child(Button::new("forge-pr-head-refresh").outline().xsmall().label("Refresh").on_click(cx.listener(|this, _, _, cx| this.reload(cx)))),
+            );
+        }
         column = column.child(heading(if self.pending.is_empty() { "Your review".into() } else { format!("Your review ({} line comments)", self.pending.len()) }));
         for (index, comment) in self.pending.iter().enumerate() {
             column = column.child(
@@ -745,12 +917,7 @@ impl PullRequestTab {
                     .text_xs()
                     .child(div().text_color(theme.muted_foreground).child(format!("{}:{}{}", comment.path, if comment.side == ReviewSide::Left { "-" } else { "" }, comment.line)))
                     .child(div().flex_1().min_w_0().truncate().child(comment.body.clone()))
-                    .child(Button::new(("forge-pending-remove", index)).ghost().xsmall().icon(Icon::new(Lucide::X)).tooltip("Remove").on_click(cx.listener(move |this, _, _, cx| {
-                        if index < this.pending.len() {
-                            this.pending.remove(index);
-                            cx.notify();
-                        }
-                    }))),
+                    .child(Button::new(("forge-pending-remove", index)).ghost().xsmall().icon(Icon::new(Lucide::X)).tooltip("Remove").on_click(cx.listener(move |this, _, _, cx| this.remove_pending_comment(index, cx)))),
             );
         }
         column = column.child(

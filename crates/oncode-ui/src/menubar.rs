@@ -120,12 +120,15 @@ pub const MENUS: &[(&str, &[Option<&str>])] = &[
             Some("git.fileHistoryActive"),
             Some("git.lineHistory"),
             None,
+            Some("git.copyPermalink"),
+            Some("git.openFileOnRemote"),
+            None,
             Some("git.init"),
             Some("forge.signIn"),
         ],
     ),
     ("Terminal", &[Some("terminal.new"), Some("terminal.toggle"), Some("terminal.focusNext"), None, Some("terminal.clear"), Some("terminal.kill")]),
-    ("Help", &[Some("workbench.commandPalette"), Some("keybindings.openJson"), Some("settings.openJson")]),
+    ("Help", &[Some("workbench.commandPalette"), Some("keybindings.openJson"), Some("settings.openJson"), None, Some("update.check")]),
 ];
 
 /// The registered commands of a menu, with separators between non-empty groups.

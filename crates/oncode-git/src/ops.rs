@@ -24,7 +24,7 @@ fn is_hex_oid(value: &str) -> bool {
 
 impl Repo {
     fn ctx(&self, editor: EditorMode) -> OpContext {
-        OpContext { repo: Some(self.root().to_path_buf()), todo: None, editor }
+        OpContext { repo: Some(self.root().to_path_buf()), todo: None, editor, keychain: None }
     }
 
     async fn has_head(&self) -> bool {
@@ -259,6 +259,22 @@ impl Repo {
         self.run(Cmd::new(["branch", if force { "-D" } else { "-d" }, "--end-of-options", name]).write()).await.map(drop)
     }
 
+    /// The branch the current branch tracks, e.g. `origin/main`; `None` without one (or on a detached HEAD).
+    pub async fn upstream_name(&self) -> Result<Option<String>> {
+        let out = self.run(Cmd::new(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]).ok_codes(&[0, 128])).await?;
+        Ok(Some(out.trimmed()).filter(|name| out.code == 0 && !name.is_empty()))
+    }
+
+    /// Whether commit `sha` is contained in a branch of `remote` that this repository knows about
+    /// (`refs/remotes/<remote>/*`, as of the last fetch).
+    pub async fn is_on_remote(&self, sha: &str, remote: &str) -> Result<bool> {
+        let sha = check_ref(sha)?;
+        let remote = check_ref(remote)?;
+        let pattern = format!("refs/remotes/{remote}/");
+        let out = self.run(Cmd::new(["for-each-ref", "--count=1", "--format=%(refname)", "--contains", sha, pattern.as_str()])).await?;
+        Ok(!out.trimmed().is_empty())
+    }
+
     /// Number of commits that exist only on this branch (not in HEAD or any remote).
     pub async fn unmerged_count(&self, branch: &str) -> Result<u32> {
         let branch = check_ref(branch)?;
@@ -337,7 +353,7 @@ impl Repo {
             Some(base) => cmd.args(["--end-of-options", base]),
             None => cmd.arg("--root"),
         };
-        let context = OpContext { repo: Some(self.root().to_path_buf()), todo: Some(todo), editor: EditorMode::Prompt };
+        let context = OpContext { repo: Some(self.root().to_path_buf()), todo: Some(todo), editor: EditorMode::Prompt, keychain: None };
         self.run(cmd.write().context(context)).await.map(drop)
     }
 
