@@ -49,7 +49,7 @@ Sizes: **S** is a day or less of work including tests, **M** is a few days, **L*
 | **P3 Editor context menu** | A right-click menu with language, editing, and Git commands | M |
 | **P4 Pull request tab** | The PR's commit list; review comments shown and written inside the diff | M |
 | **P5 Breadcrumbs and Outline** | Symbol ranges and a shared symbol cache; breadcrumbs above the editor; an Outline view | M–L |
-| **P6 SFTP** | Map a local folder to a server folder: upload on save, upload/download, sync with a preview, diff with the server, Remote Explorer | L |
+| **P6 SFTP** | Map a local folder to a server folder, with menus placed as in VS Code's SFTP extension: upload on save, upload/download, Upload Changed Files from Source Control, sync with a preview, diff with the server, Remote Explorer with Open SSH in Terminal | L |
 
 Target release: **v0.4** (see [open questions](#12-open-questions) for splitting it). The phases do not depend on each other. Only P3's menu grows when P2 and P6 register their commands, and that happens without changes to P3. Recommended order: P0, then P1–P3 (small, and visible at once), then P4 and P5, then P6, the largest.
 
@@ -388,13 +388,38 @@ It is updated as the cursor moves. Clicking a symbol opens Go to Symbol in Edito
 Many projects are deployed by copying files to a server: PHP sites, static sites, scripts, configuration. P6 maps the open folder to a folder on a server over SFTP, in the style of VS Code's SFTP extension:
 - **upload on save**;
 - Upload and Download of files and folders;
+- **Upload Changed Files**: every file Git reports as changed, in one step;
 - **Sync** in either direction, with a preview of what will be transferred;
 - **Diff with Remote**;
-- a **Remote Explorer** to look at the server's files.
+- a **Remote Explorer** to look at the server's files, with **Open SSH in Terminal**.
 
 Files are always edited locally, so Git, language servers, and search work as usual. This is file transfer, not remote development, which stays a [non-goal](DESIGN.md#13-non-goals).
 
-### 9.2 Connection
+### 9.2 Where SFTP appears
+
+The menus follow the placement of VS Code's SFTP extension (the Natizyskunk fork, v1.16.4), so people who switch find everything where they expect it.
+
+**Starting.** There is **no SFTP menu in the title bar**. The one entry point before a folder is configured is **SFTP: Configure** in the command palette, which writes `.oncode/sftp.json` ([9.4](#94-configuration-and-trust)). Until that file exists, every other item below is hidden, and folders that do not use SFTP look exactly as before. The README's feature list names the command so it can be found.
+
+**Once `.oncode/sftp.json` exists** (and the folder is trusted):
+
+| Place | Items |
+|---|---|
+| Explorer, right-click a **file** | Upload, Download, Diff with Remote, Reveal in Remote Explorer |
+| Explorer, right-click a **folder** | Sync Local → Remote, Sync Remote → Local, Upload Folder, Download Folder |
+| Editor, right-click ([P3](#6-phase-3-editor-context-menu)) | Submenu `SFTP ▸` Upload, Download, Diff with Remote |
+| Editor tab, right-click | Reveal in Remote Explorer |
+| **Source Control** panel | An **Upload Changed Files** button in the header of the Changes and Staged Changes groups, next to Stage All ([9.6](#96-upload-download-and-sync)) |
+| **Remote Explorer** (an SFTP icon at the bottom of the activity bar) | Refresh in the view title; a Download button on the row under the pointer; right-click a file: Open, Download, Diff with Local, Reveal in Explorer, Delete; right-click a folder: Download Folder, Delete; right-click the root: **Open SSH in Terminal** ([9.7](#97-diff-with-remote-and-remote-explorer)) |
+| **Status bar** | "SFTP: staging" with the transfer in progress; a click switches profile |
+| **Panel** | SFTP Output tab |
+| **Command palette** | Every command: Configure, Test Connection, Set Profile, Upload/Download Active File, Upload Changed Files, Sync Local → Remote, Sync Remote → Local, Diff Active File with Remote, Open SSH in Terminal, Cancel All Transfers |
+
+**Shortcut.** `Ctrl+Alt+U` runs Upload Changed Files on every platform, the extension's only binding. It is free in OnCode.
+
+The items in other crates' menus (Explorer, Source Control, editor, tab) are shown when the SFTP command they run is registered in the window, as the title-bar menus already do in `crates/oncode-ui/src/menubar.rs`. `oncode-ui-scm` and `oncode-ui-explorer` therefore do not depend on the SFTP crate.
+
+### 9.3 Connection
 
 **Design.**
 
@@ -414,7 +439,7 @@ Files are always edited locally, so Git, language servers, and search work as us
   - `ONCODE_IPC_ENDPOINT` and `ONCODE_IPC_TOKEN`, from the same `HelperServer::register(OpContext)`.
 
   So the host key confirmation, the key passphrase, and the password become the dialogs OnCode already shows for Git (`classify_prompt`, `PromptKind::{Confirm, Secret}`). `~/.ssh/config` aliases, ssh-agent, ProxyJump, `known_hosts`, and hardware keys work exactly as they do for `git push`.
-- The child's stdout and stdin are joined into one stream (`tokio::io::join`) and handed to `SftpSession::new`. Its stderr goes to the SFTP Output panel ([9.7](#97-output-status-bar-and-errors)).
+- The child's stdout and stdin are joined into one stream (`tokio::io::join`) and handed to `SftpSession::new`. Its stderr goes to the SFTP Output panel ([9.8](#98-output-status-bar-and-errors)).
 - **Why not a pure-Rust SSH client.**
   - The behavior is the same as for Git, with the same config, agent, and known hosts.
   - The dialogs are already built and tested against a real `sshd`.
@@ -465,7 +490,7 @@ sequenceDiagram
     Core-->>UI: session ready
 ```
 
-### 9.3 Configuration and trust
+### 9.4 Configuration and trust
 
 **Design.**
 
@@ -509,7 +534,7 @@ sequenceDiagram
 - **Trust per destination.** The first transfer to a given `user@host:remotePath` from this folder asks: "Upload files of this folder to deploy@staging.example.com:/var/www/app?" (Allow / Deny). The answer is remembered in `state.json`. Folder trust alone is not enough: a cloned repository could ship an `sftp.json` with `uploadOnSave` pointing at a server its author controls, and every save would upload the code there.
 - `sftp.testConnection` "SFTP: Test Connection" connects, resolves `remotePath` (`canonicalize`), and reports success or the exact `ssh` error.
 
-### 9.4 Upload on save
+### 9.5 Upload on save
 
 **Design.**
 
@@ -539,7 +564,7 @@ flowchart TD
     K -- no --> M["Toast with Retry and an entry in SFTP Output"]
 ```
 
-### 9.5 Upload, download, and sync
+### 9.6 Upload, download, and sync
 
 **Design.**
 
@@ -548,6 +573,12 @@ flowchart TD
   - commands `sftp.upload`, `sftp.download`, `sftp.uploadFolder`, `sftp.downloadFolder`.
 - Folders are walked with the `ignore` crate (the `ignore` globs, plus `.gitignore` when `useGitignore` is on), as project search does. A progress notification has Cancel; a summary toast follows: "Uploaded 12 files, skipped 3".
 - A download over a file that is open with unsaved changes goes through the existing external-change conflict flow. Unsaved work is never overwritten silently.
+- **Upload Changed Files** (`sftp.uploadChangedFiles`, `Ctrl+Alt+U`) uploads what Git says changed, which is usually exactly what a deploy needs after a piece of work.
+  - The files come from the repository's status snapshot (`oncode_ui::repos`): modified, added, renamed, and untracked files, in both the working tree and the index, inside `localPath` and not ignored.
+  - A short confirmation lists them: "Upload 5 changed files to staging?".
+  - Files deleted locally are listed separately. They are removed from the server only when "Also delete 1 file deleted locally" is ticked, which is off by default.
+  - It goes through the same queue, destination trust, and remote-changed check as every upload.
+  - It runs from the Upload button in the Source Control group headers (next to Stage All in `crates/oncode-ui-scm/src/view.rs`), the command palette, and its shortcut. Outside a Git repository it is disabled.
 - **Sync** (`sftp.syncLocalToRemote`, `sftp.syncRemoteToLocal`):
   - it first computes a plan, a pure function over the two listings: new files, changed files (by size and modification time), unchanged files, and files only on the target;
   - a preview tab shows the plan; nothing is transferred until **Sync** is pressed;
@@ -588,7 +619,7 @@ sequenceDiagram
     Core-->>Tab: summary of done, skipped, and failed
 ```
 
-### 9.6 Diff with Remote and Remote Explorer
+### 9.7 Diff with Remote and Remote Explorer
 
 **Design.**
 
@@ -600,19 +631,25 @@ sequenceDiagram
   - A `SidebarView` with id `sftp`, order 70, registered only when the folder has an `sftp.json`.
   - A profile switcher sits at the top.
   - Directories are listed lazily (`read_dir`) in a `uniform_list` tree.
-  - Actions: **Download**; **Open** (downloads to the mapped local path and opens it; for a file outside the mapping, a read-only temporary view); **Diff with Local**; **Delete** (with a confirmation); **Refresh**.
+  - Actions: **Download** (also a button on the row under the pointer); **Open** (downloads to the mapped local path and opens it; for a file outside the mapping, a read-only temporary view); **Diff with Local**; **Reveal in Explorer**; **Delete** (with a confirmation); **Refresh**.
+  - **Reveal in Remote Explorer** (`sftp.revealInRemoteExplorer`), from the Explorer and the editor tab menu, goes the other way: it opens the view at the server path of a local file.
+- **Open SSH in Terminal** (`sftp.openSshInTerminal`), on the Remote Explorer's root and in the command palette.
+  - It opens a new integrated terminal running the user's own `ssh` with the profile's host, port, user, and key: `ssh -t [options] <host> "cd '<remotePath>' && exec \$SHELL -l"`. The path is quoted for the remote shell.
+  - The terminal handles the password and host key prompts itself, so no askpass is involved.
+  - `TerminalPanel` gains a way to start a session with its own program, arguments, and title. `SpawnOptions` in `crates/oncode-terminal/src/manager.rs` already has `shell`, `args`, and `cwd`.
+  - OnCode runs nothing on the server by itself: this is the same as typing `ssh` in a terminal.
 
 ```
 SFTP                     [staging ▾]   ⟳
-▾ /var/www/app
-  ▸ public
+▾ /var/www/app             ┌ Open SSH in Terminal ┐  ← right-click on the root
+  ▸ public                 └──────────────────────┘
   ▾ src
-      index.php          2.1 KB   Dec 2 14:05
+      index.php          2.1 KB   Dec 2 14:05   ⤓   ← Download button on the row under the pointer
     ▸ lib
     .htaccess            312 B    Nov 30 09:12
 ```
 
-### 9.7 Output, status bar, and errors
+### 9.8 Output, status bar, and errors
 
 - **SFTP Output** panel (`Workbench::register_panel`, like Git Output in `crates/oncode-ui-scm/src/output.rs`): one entry per operation, with time, profile, action, path, result, and what `ssh` printed on stderr.
 - **Status bar item** (`StatusItem`) "SFTP: staging". It shows `↑ index.php` while uploading, then a check mark or an error mark. Clicking it opens a quick pick to switch profile.
@@ -622,14 +659,14 @@ SFTP                     [staging ▾]   ⟳
   - host key changed (from `ssh`: never accepted silently);
   - `ssh` not found.
 
-### 9.8 Limits
+### 9.9 Limits
 
 - SFTP only: no FTP or FTPS.
-- No remote commands or terminal, and no files that live only on the server as editable buffers (that would be remote development).
+- OnCode runs no commands on the server (Open SSH in Terminal only starts the user's `ssh` in a terminal), and there are no editable buffers for files that live only on the server (that would be remote development).
 - No automatic two-way sync, and no upload when files change outside the editor. `uploadOnChange` is [later](#10-later).
 - Symbolic links are skipped, with a note in the output.
 
-### 9.9 Tests and screenshots
+### 9.10 Tests and screenshots
 
 **Tests.**
 - Unit tests:
@@ -644,8 +681,10 @@ SFTP                     [staging ▾]   ⟳
 - View tests:
   - saving a file uploads it;
   - the destination prompt appears once;
-  - the Explorer menu has the SFTP items;
+  - the Explorer, editor, and Source Control show the SFTP items only once `sftp.json` exists;
+  - Upload Changed Files uploads the modified and untracked files, and deletes a locally deleted file only when ticked;
   - the Remote Explorer lists the server folder;
+  - Open SSH in Terminal starts a session with the expected program and arguments;
   - the sync preview transfers exactly the ticked files.
 
 **Screenshots.** When P6 is implemented, the flow is also checked in the running app. It runs under Xvfb with `ONCODE_DEV_SCRIPT` (`app/src/dev.rs`) against a local `sshd`, with one screenshot per step:
@@ -653,18 +692,20 @@ SFTP                     [staging ▾]   ⟳
 2. Test Connection;
 3. save, then the upload in the status bar;
 4. the destination prompt;
-5. the Sync preview;
-6. Diff with Remote;
-7. the Remote Explorer.
+5. Upload Changed Files from Source Control;
+6. the Sync preview;
+7. Diff with Remote;
+8. the Remote Explorer and its menus;
+9. Open SSH in Terminal.
 
-### 9.10 Size and split
+### 9.11 Size and split
 
 **L** in total, in two parts that can ship separately:
 
 | Part | Contents | Size |
 |---|---|---|
-| **6a** | Backend crate and sessions, configuration and destination trust, upload on save with the remote-changed check, Upload/Download, SFTP Output, status bar item | M–L |
-| **6b** | Sync with preview, Diff with Remote (new text input in the diff view), Remote Explorer | M–L |
+| **6a** | Backend crate and sessions, configuration and destination trust, upload on save with the remote-changed check, Upload/Download, Upload Changed Files, the menu items of [9.2](#92-where-sftp-appears), SFTP Output, status bar item | M–L |
+| **6b** | Sync with preview, Diff with Remote (new text input in the diff view), Remote Explorer with Reveal in Remote Explorer, Open SSH in Terminal | M–L |
 
 ---
 
@@ -685,6 +726,7 @@ Candidates after v0.4, without a design yet.
 | Multi-line review comments | GitHub `start_line` / GitLab `line_range` |
 | Gitea and Bitbucket links | More URL patterns in [P2](#5-phase-2-open-on-remote-and-copy-permalink)'s builder |
 | SFTP `uploadOnChange` | Upload files changed outside the editor (build output), through the file watcher |
+| More SFTP commands from VS Code's extension | Sync Both Directions, Upload To All Profiles, Force Upload / Force Download (skip the remote-changed check), Create File / Create Folder on the server. Each is small, but the first three make overwriting the wrong copy easier, so they wait until the basic flows have been used |
 | Comment toggling inside embedded languages; a tree-sitter outline | Upgrades noted in the [v0.3 roadmap](archive/ROADMAP-v0.3.md#9-not-planned-or-needs-the-project-owner); the tree-sitter outline would also give [P5](#8-phase-5-breadcrumbs-and-outline) exact ranges without a language server |
 
 ---
