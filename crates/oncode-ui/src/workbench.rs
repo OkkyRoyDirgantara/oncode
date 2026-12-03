@@ -216,6 +216,23 @@ impl SidebarView {
     }
 }
 
+/// A collapsible section under a sidebar view, like VS Code's Outline under the Explorer. Collapsed, only
+/// its header shows, at the bottom of the sidebar; expanded, it shares the height with the view, and the
+/// border above it can be dragged. Collapsed until the user expands it; the choice is remembered.
+#[derive(Clone)]
+pub struct SidebarSection {
+    pub id: SharedString,
+    pub title: SharedString,
+    pub order: i32,
+    pub build: BuildView,
+}
+
+impl SidebarSection {
+    pub fn new(id: impl Into<SharedString>, title: impl Into<SharedString>, order: i32, build: impl Fn(&Env, &mut Window, &mut App) -> AnyView + 'static) -> Self {
+        Self { id: id.into(), title: title.into(), order, build: Rc::new(build) }
+    }
+}
+
 /// A view in the bottom panel.
 #[derive(Clone)]
 pub struct PanelView {
@@ -360,6 +377,10 @@ pub struct Workbench {
     sidebar_built: HashMap<SharedString, AnyView>,
     active_sidebar: Option<SharedString>,
     sidebar_visible: bool,
+    /// Sections under sidebar views: (the view's id, the section).
+    sidebar_sections: Vec<(SharedString, SidebarSection)>,
+    section_built: HashMap<SharedString, AnyView>,
+    section_expanded: HashMap<SharedString, bool>,
     panel_views: Vec<PanelView>,
     editor_actions: Vec<EditorAction>,
     panel_built: HashMap<SharedString, AnyView>,
@@ -414,6 +435,9 @@ impl Workbench {
             sidebar_built: HashMap::new(),
             active_sidebar: None,
             sidebar_visible: true,
+            sidebar_sections: Vec::new(),
+            section_built: HashMap::new(),
+            section_expanded: HashMap::new(),
             panel_views: Vec::new(),
             editor_actions: Vec::new(),
             panel_built: HashMap::new(),
@@ -507,6 +531,14 @@ impl Workbench {
     pub fn register_sidebar(&mut self, view: SidebarView) {
         self.sidebar_views.retain(|v| v.id != view.id);
         self.sidebar_views.push(view);
+    }
+
+    /// Adds a collapsible section under the sidebar view `container` (see [`SidebarSection`]).
+    pub fn register_sidebar_section(&mut self, container: impl Into<SharedString>, section: SidebarSection) {
+        let expanded = self.env.core.store.sidebar_section_expanded(&section.id).unwrap_or(false);
+        self.section_expanded.insert(section.id.clone(), expanded);
+        self.sidebar_sections.retain(|(_, existing)| existing.id != section.id);
+        self.sidebar_sections.push((container.into(), section));
     }
 
     /// Adds an editor action button (see [`EditorAction`]); the same id replaces the old one.
@@ -955,6 +987,29 @@ impl Workbench {
         }
     }
 
+    pub fn is_section_expanded(&self, id: &str) -> bool {
+        self.section_expanded.get(id).copied().unwrap_or(false)
+    }
+
+    /// Expands or collapses the sidebar section `id`, and remembers it for the next sessions.
+    pub fn set_section_expanded(&mut self, id: &str, expanded: bool, cx: &mut Context<Self>) {
+        if !self.sidebar_sections.iter().any(|(_, section)| section.id.as_ref() == id) || self.is_section_expanded(id) == expanded {
+            return;
+        }
+        self.section_expanded.insert(SharedString::from(id.to_string()), expanded);
+        let (core, id) = (self.env.core.clone(), id.to_string());
+        cx.background_spawn(async move { core.store.set_sidebar_section_expanded(&id, expanded) }).detach();
+        cx.emit(WorkbenchEvent::LayoutChanged);
+        cx.notify();
+    }
+
+    /// Shows the sidebar view that holds section `id`, with the section expanded.
+    pub fn show_section(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(container) = self.sidebar_sections.iter().find(|(_, section)| section.id.as_ref() == id).map(|(container, _)| container.clone()) else { return };
+        self.show_sidebar(&container, cx);
+        self.set_section_expanded(id, true, cx);
+    }
+
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.sidebar_visible = !self.sidebar_visible;
         cx.emit(WorkbenchEvent::LayoutChanged);
@@ -994,6 +1049,72 @@ impl Workbench {
         let view = build(&self.env, window, cx);
         self.sidebar_built.insert(id, view.clone());
         Some(view)
+    }
+
+    fn section_view(&mut self, section: &SidebarSection, window: &mut Window, cx: &mut Context<Self>) -> AnyView {
+        if let Some(view) = self.section_built.get(&section.id) {
+            return view.clone();
+        }
+        let view = (section.build)(&self.env, window, cx);
+        self.section_built.insert(section.id.clone(), view.clone());
+        view
+    }
+
+    /// The header of a sidebar section: a chevron and the title; a click expands or collapses it.
+    fn section_header(&self, section: &SidebarSection, expanded: bool, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let id = section.id.clone();
+        h_flex()
+            .id(SharedString::from(format!("sidebar-section-{}", section.id)))
+            .test_support()
+            .w_full()
+            .h(px(22.))
+            .flex_none()
+            .px_1()
+            .gap_0p5()
+            .border_t_1()
+            .border_color(theme.border)
+            .cursor_pointer()
+            .text_xs()
+            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+            .hover(|style| style.bg(theme.list_hover))
+            .child(Icon::new(if expanded { Lucide::ChevronDown } else { Lucide::ChevronRight }).xsmall())
+            .child(SharedString::from(section.title.to_uppercase()))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let expanded = this.is_section_expanded(&id);
+                this.set_section_expanded(&id, !expanded, cx);
+            }))
+            .into_any_element()
+    }
+
+    /// The active sidebar view with the sections registered under it. Expanded sections share the height
+    /// with the view (the borders between them can be dragged); collapsed ones are only their header, at
+    /// the bottom, as in VS Code.
+    fn sidebar_body(&mut self, view: Option<AnyView>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let body = div().flex_1().min_h_0().w_full().overflow_hidden();
+        let Some(view) = view else { return body.into_any_element() };
+        let container = self.active_sidebar.clone().unwrap_or_default();
+        let mut sections: Vec<SidebarSection> = self.sidebar_sections.iter().filter(|(owner, _)| *owner == container).map(|(_, section)| section.clone()).collect();
+        if sections.is_empty() {
+            return body.child(view).into_any_element();
+        }
+        sections.sort_by_key(|section| section.order);
+        // Every section has a panel, hidden while collapsed, so the group keeps the sizes the user dragged.
+        let mut split = v_resizable(SharedString::from(format!("sidebar-sections-{container}"))).child(resizable_panel().child(view));
+        let mut collapsed = Vec::new();
+        for section in &sections {
+            let expanded = self.is_section_expanded(&section.id);
+            let content = if expanded {
+                let header = self.section_header(section, true, cx);
+                let content = self.section_view(section, window, cx);
+                v_flex().size_full().child(header).child(div().flex_1().min_h_0().w_full().overflow_hidden().child(content)).into_any_element()
+            } else {
+                collapsed.push(self.section_header(section, false, cx));
+                div().into_any_element()
+            };
+            split = split.child(resizable_panel().size(px(240.)).visible(expanded).child(content));
+        }
+        body.child(v_flex().size_full().child(div().flex_1().min_h_0().w_full().child(split)).children(collapsed)).into_any_element()
     }
 
     fn panel_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyView> {
@@ -1379,6 +1500,7 @@ impl Workbench {
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let sidebar = if self.sidebar_visible { self.sidebar_view(window, cx) } else { None };
+        let sidebar_body = self.sidebar_body(sidebar.clone(), window, cx);
         let sidebar_title = self.active_sidebar.as_ref().and_then(|id| self.sidebar_views.iter().find(|v| &v.id == id)).map(|v| v.title.to_uppercase());
         let panel_visible = self.panel_visible && !self.panel_views.is_empty();
         let panel = if panel_visible { Some(self.render_panel(window, cx)) } else { None };
@@ -1400,7 +1522,7 @@ impl Render for Workbench {
             .when_some(sidebar_title, |el, title| {
                 el.child(h_flex().h(px(34.)).flex_none().px_3().text_xs().text_color(theme.muted_foreground).child(SharedString::from(title)))
             })
-            .child(div().flex_1().min_h_0().w_full().overflow_hidden().when_some(sidebar.clone(), |el, view| el.child(view)));
+            .child(sidebar_body);
 
         v_flex()
             .id("workbench")

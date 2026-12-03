@@ -1,6 +1,7 @@
-//! The Outline view in the sidebar: the active file's symbols as a tree. The symbol at the cursor is
-//! highlighted and kept in view; a click moves the cursor there. The symbols come from the cache shared
-//! with the breadcrumbs ([`super::document_symbols`]).
+//! The Outline: the active file's symbols as a tree, in a section under the Explorer as in VS Code. Each
+//! symbol has an icon for its kind. The symbol at the cursor is highlighted and kept in view; a click
+//! moves the cursor there. The symbols come from the cache shared with the breadcrumbs
+//! ([`super::document_symbols`]).
 
 use std::collections::HashSet;
 use std::ops::Range;
@@ -8,8 +9,8 @@ use std::ops::Range;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, uniform_list, AnyElement, Context, Entity, EntityId, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, TestSupportExt as _, UniformListScrollHandle, WeakEntity, Window,
+    div, px, rgb, uniform_list, AnyElement, Context, Entity, EntityId, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, UniformListScrollHandle, WeakEntity, Window,
 };
 
 use super::buffer::{Buffer, Reveal};
@@ -19,7 +20,67 @@ use super::{active_file, FileView};
 use crate::workbench::{Workbench, WorkbenchEvent};
 use crate::Lucide;
 
-pub const OUTLINE_SIDEBAR_ID: &str = "outline";
+/// The Outline's section id; it sits under the Explorer's sidebar view.
+pub const OUTLINE_SECTION_ID: &str = "outline";
+/// The Explorer's sidebar view (registered by `oncode-ui-explorer`).
+pub const EXPLORER_SIDEBAR_ID: &str = "explorer";
+
+/// The color of a symbol icon, after VS Code's symbol icon colors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SymbolTint {
+    /// Classes, enums, events.
+    Orange,
+    /// Functions, methods, constructors.
+    Purple,
+    /// Variables, fields, interfaces, enum members.
+    Blue,
+    /// Everything else: the text color.
+    Plain,
+}
+
+/// The icon and color for a symbol kind (the names in [`SymbolItem::kind`], from the language server
+/// or the text patterns).
+pub fn symbol_icon(kind: &str) -> (Lucide, SymbolTint) {
+    use SymbolTint::*;
+    match kind {
+        "class" => (Lucide::Network, Orange),
+        "enum" => (Lucide::ListOrdered, Orange),
+        "event" => (Lucide::Zap, Orange),
+        "method" | "function" | "constructor" => (Lucide::Box, Purple),
+        "variable" => (Lucide::Variable, Blue),
+        "field" => (Lucide::Tag, Blue),
+        "enum member" => (Lucide::ListMinus, Blue),
+        "interface" | "trait" => (Lucide::Component, Blue),
+        "struct" => (Lucide::Boxes, Plain),
+        "property" => (Lucide::Wrench, Plain),
+        "constant" => (Lucide::Pi, Plain),
+        "module" | "namespace" | "object" | "impl" => (Lucide::Braces, Plain),
+        "package" => (Lucide::Package, Plain),
+        "file" => (Lucide::File, Plain),
+        "type" | "type parameter" => (Lucide::Type, Plain),
+        "string" => (Lucide::CaseSensitive, Plain),
+        "number" => (Lucide::Binary, Plain),
+        "boolean" => (Lucide::ToggleLeft, Plain),
+        "array" => (Lucide::Brackets, Plain),
+        "key" => (Lucide::Key, Plain),
+        "operator" => (Lucide::Plus, Plain),
+        "heading" => (Lucide::Heading, Plain),
+        _ => (Lucide::Circle, Plain),
+    }
+}
+
+fn tint_color(tint: SymbolTint, dark: bool, text: Hsla) -> Hsla {
+    let hex = match (tint, dark) {
+        (SymbolTint::Orange, true) => 0xee9d28,
+        (SymbolTint::Purple, true) => 0xb180d7,
+        (SymbolTint::Blue, true) => 0x75beff,
+        (SymbolTint::Orange, false) => 0xd67e00,
+        (SymbolTint::Purple, false) => 0x652d90,
+        (SymbolTint::Blue, false) => 0x007acc,
+        (SymbolTint::Plain, _) => return text,
+    };
+    rgb(hex).into()
+}
 
 /// One shown row: the index of its symbol in the file's list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,6 +201,7 @@ impl OutlineView {
                 let item = items[row.index].clone();
                 let index = row.index;
                 let selected = current == Some(index);
+                let (icon, tint) = symbol_icon(&item.kind);
                 h_flex()
                     .id(SharedString::from(format!("outline-row-{index}")))
                     .test_support()
@@ -165,8 +227,8 @@ impl OutlineView {
                                 }))
                             }),
                     )
+                    .child(Icon::new(icon).small().flex_none().text_color(tint_color(tint, theme.is_dark(), theme.foreground)))
                     .child(div().min_w_0().truncate().child(SharedString::from(item.name.clone())))
-                    .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(SharedString::from(item.kind.clone())))
                     .on_click(cx.listener(move |this, _, window, cx| this.go_to(&item, window, cx)))
                     .into_any_element()
             })
@@ -176,8 +238,6 @@ impl OutlineView {
 
 impl Render for OutlineView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let header = h_flex().w_full().h(px(28.)).flex_none().px_3().border_b_1().border_color(theme.border).child(div().text_xs().font_weight(gpui_kit::FontWeight::SEMIBOLD).child("OUTLINE"));
         let message = |text: &'static str, cx: &gpui_kit::App| div().id("outline-message").test_support().px_3().py_3().text_sm().text_color(cx.theme().muted_foreground).child(text).into_any_element();
         let body = match (&self.active, self.symbols(cx)) {
             (None, _) => message("Open a file to see its symbols.", cx),
@@ -195,7 +255,8 @@ impl Render for OutlineView {
                 uniform_list("outline-rows", rows.len(), cx.processor(|this, range: Range<usize>, window, cx| this.render_rows(range, window, cx))).track_scroll(&self.scroll).size_full().into_any_element()
             }
         };
-        v_flex().id("outline-view").size_full().child(header).child(div().flex_1().min_h_0().child(body))
+        // The section header above it (in the workbench) carries the title.
+        v_flex().id("outline-view").size_full().child(div().flex_1().min_h_0().child(body))
     }
 }
 
@@ -206,6 +267,22 @@ mod tests {
 
     fn item(name: &str, depth: usize) -> SymbolItem {
         SymbolItem { name: name.into(), kind: "function".into(), container: None, path: "/p/a.py".into(), line: 1, column: 0, depth, extent: SymbolExtent::default() }
+    }
+
+    #[test]
+    fn symbol_kinds_get_icons_and_colors_as_in_vs_code() {
+        assert_eq!(symbol_icon("class"), (Lucide::Network, SymbolTint::Orange));
+        assert_eq!(symbol_icon("method").1, SymbolTint::Purple);
+        assert_eq!(symbol_icon("function"), symbol_icon("method"));
+        assert_eq!(symbol_icon("variable").1, SymbolTint::Blue);
+        // Every kind the language server and the text patterns name has its own icon.
+        for kind in [
+            "file", "module", "namespace", "package", "class", "method", "property", "field", "constructor", "enum", "interface", "function", "variable", "constant", "string", "number",
+            "boolean", "array", "object", "key", "struct", "event", "operator", "type parameter", "enum member", "trait", "impl", "type", "heading",
+        ] {
+            assert_ne!(symbol_icon(kind).0, Lucide::Circle, "{kind}");
+        }
+        assert_eq!(symbol_icon("something new"), (Lucide::Circle, SymbolTint::Plain));
     }
 
     #[test]

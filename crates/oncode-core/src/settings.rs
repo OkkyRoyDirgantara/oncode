@@ -22,6 +22,8 @@ pub struct EditorSettings {
     pub format_on_save: bool,
     /// A row above the editor with the file's path and the symbols that contain the cursor.
     pub breadcrumbs: bool,
+    /// The whole file drawn small at the right of the editor, with the visible part as a slider.
+    pub minimap: bool,
 }
 
 impl Default for EditorSettings {
@@ -36,6 +38,7 @@ impl Default for EditorSettings {
             inline_blame: true,
             format_on_save: false,
             breadcrumbs: true,
+            minimap: true,
         }
     }
 }

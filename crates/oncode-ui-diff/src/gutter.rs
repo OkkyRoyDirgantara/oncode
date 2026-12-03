@@ -49,6 +49,25 @@ pub fn change_marks(diff: &LineDiff) -> BTreeMap<u32, ChangeKind> {
     marks
 }
 
+/// What differs per group of lines, for the minimap: lines from 0; deleted lines are an empty range at
+/// the line that now takes their place.
+pub fn line_marks(diff: &LineDiff) -> Vec<oncode_ui::editor::LineMark> {
+    use oncode_ui::editor::{LineChange, LineMark};
+    diff.chunks
+        .iter()
+        .map(|chunk| {
+            let change = if chunk.b_len() == 0 {
+                LineChange::Deleted
+            } else if chunk.a_len() == 0 {
+                LineChange::Added
+            } else {
+                LineChange::Modified
+            };
+            LineMark { lines: chunk.b_from..chunk.b_to, change }
+        })
+        .collect()
+}
+
 /// Byte ranges for editor gutter decorations. A non-empty range marks all the lines it
 /// touches; an empty range marks the line boundary where the deleted lines used to be.
 pub fn gutter_ranges(diff: &LineDiff, text: &str) -> Vec<(Range<usize>, ChangeKind)> {
@@ -163,6 +182,17 @@ mod tests {
 
     fn marks(a: &str, b: &str) -> Vec<(u32, ChangeKind)> {
         change_marks(&LineDiff::compute(a, b)).into_iter().collect()
+    }
+
+    #[test]
+    fn line_marks_give_the_minimap_line_ranges() {
+        use oncode_ui::editor::{LineChange, LineMark};
+        let mark = |lines: std::ops::Range<u32>, change| LineMark { lines, change };
+        assert_eq!(line_marks(&LineDiff::compute("1\n2\n3\n", "1\n2\n3\n")), []);
+        assert_eq!(line_marks(&LineDiff::compute("1\n2\n3\n", "1\nTWO\n3\n")), [mark(1..2, LineChange::Modified)]);
+        assert_eq!(line_marks(&LineDiff::compute("1\n3\n", "1\n2a\n2b\n3\n")), [mark(1..3, LineChange::Added)]);
+        // A deleted line is an empty range at the line now in its place.
+        assert_eq!(line_marks(&LineDiff::compute("1\n2\n3\n", "1\n3\n")), [mark(1..1, LineChange::Deleted)]);
     }
 
     #[test]

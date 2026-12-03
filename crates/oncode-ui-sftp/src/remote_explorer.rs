@@ -39,18 +39,21 @@ pub struct RemoteExplorer {
     loading: HashSet<String>,
     /// The row revealed last (from "Reveal in Remote Explorer").
     selected: Option<String>,
+    /// Folders asked for again while they were being listed: listed once more when that answer arrives.
+    stale: HashSet<String>,
     _subscription: Subscription,
 }
 
 impl RemoteExplorer {
     pub fn new(folder: Entity<SftpFolder>, cx: &mut Context<Self>) -> Self {
-        let subscription = cx.subscribe(&folder, |this: &mut Self, _, event: &FolderEvent, cx| {
-            if *event == FolderEvent::ConfigChanged {
-                this.refresh(cx);
-            }
+        let subscription = cx.subscribe(&folder, |this: &mut Self, _, event: &FolderEvent, cx| match event {
+            FolderEvent::ConfigChanged => this.refresh(cx),
+            // After a transfer that changed the server, keeping the rows meanwhile.
+            FolderEvent::RemoteChanged => this.reload_shown(cx),
+            FolderEvent::Saved(_) => {}
         });
         let pending = folder.update(cx, |folder, _| folder.pending_reveal.take());
-        let mut this = Self { folder, listings: HashMap::new(), expanded: HashSet::new(), loading: HashSet::new(), selected: None, _subscription: subscription };
+        let mut this = Self { folder, listings: HashMap::new(), expanded: HashSet::new(), loading: HashSet::new(), selected: None, stale: HashSet::new(), _subscription: subscription };
         this.load(String::new(), cx);
         if let Some(relative) = pending {
             this.reveal(&relative, cx);
@@ -61,6 +64,8 @@ impl RemoteExplorer {
     /// Lists folder `relative` on the server.
     fn load(&mut self, relative: String, cx: &mut Context<Self>) {
         if !self.loading.insert(relative.clone()) {
+            // The answer on its way may predate the change that asked for this.
+            self.stale.insert(relative);
             return;
         }
         let (core, root, profile) = {
@@ -77,7 +82,11 @@ impl RemoteExplorer {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.loading.remove(&relative);
-                this.listings.insert(relative, result.map_err(|e| e.message));
+                let again = this.stale.remove(&relative);
+                this.listings.insert(relative.clone(), result.map_err(|e| e.message));
+                if again {
+                    this.load(relative, cx);
+                }
                 cx.notify();
             });
         })
@@ -88,6 +97,11 @@ impl RemoteExplorer {
     /// Lists everything shown again (Refresh, another profile).
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.listings.clear();
+        self.reload_shown(cx);
+    }
+
+    /// Lists the shown folders again without clearing them first, so the tree does not flicker.
+    fn reload_shown(&mut self, cx: &mut Context<Self>) {
         let open: Vec<String> = std::iter::once(String::new()).chain(self.expanded.iter().cloned()).collect();
         for dir in open {
             self.load(dir, cx);

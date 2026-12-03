@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::component::input::Position;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{px, Bounds, Entity, Pixels, SharedString, TestAppContext};
-use oncode_ui::editor::{active_file, open_file, FileView, OpenFile};
+use oncode_ui::editor::{active_file, buffers, open_file, FileView, LineChange, LineMark, OpenFile};
 use oncode_ui::repos;
 use oncode_ui::testing::{git, TestApp, TestWindow};
 use oncode_ui_diff::gutter::ChangeKind;
@@ -31,9 +31,15 @@ async fn editor_shows_changes_against_the_index_and_blame(cx: &mut TestAppContex
         })
         .await;
 
+    // The minimap gets the same changes, as line ranges.
+    let file_buffers = cx.update(|cx| buffers(workbench.read(cx)).expect("buffers"));
+    let expected = vec![LineMark { lines: 1..2, change: LineChange::Modified }, LineMark { lines: 3..4, change: LineChange::Added }];
+    window.wait_until(cx, "the minimap's marks", |_, cx| file_buffers.read(cx).line_marks(&path).is_some_and(|marks| *marks == expected)).await;
+
     // Once staged, there is no longer any difference from the index.
     git(&project, &["add", "a.txt"]);
     window.wait_until(cx, "markers disappear after staging", |_, cx| markers.read(cx).marker_ranges(&path, cx).is_some_and(|ranges| ranges.is_empty())).await;
+    window.wait_until(cx, "the minimap's marks too", |_, cx| file_buffers.read(cx).line_marks(&path).is_none()).await;
 
     // Blame: on by default (inline blame), can be turned off and on per file.
     assert!(cx.update(|cx| active_file(workbench.read(cx), cx).is_some()));

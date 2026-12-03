@@ -28,6 +28,8 @@ pub enum FolderEvent {
     ConfigChanged,
     /// A file was saved (absolute path); upload on save decides what to do.
     Saved(String),
+    /// A transfer wrote to or deleted on the server, so what the Remote Explorer lists may be out of date.
+    RemoteChanged,
 }
 
 pub struct SftpFolder {
@@ -39,6 +41,8 @@ pub struct SftpFolder {
     pub profile: Option<String>,
     pub log: Vec<SftpLogEntry>,
     pub progress: Option<SftpProgress>,
+    /// A transfer in progress has changed the server; [`FolderEvent::RemoteChanged`] follows when it ends.
+    remote_changed: bool,
     pub last: Option<LastResult>,
     /// The id of the transfer of several files in progress (for Cancel).
     pub operation: Option<String>,
@@ -83,6 +87,14 @@ impl SftpFolder {
                 );
             }
             CoreEvent::SftpOutput { root, entry } if *root == this.root => {
+                // Once per operation: a single upload or delete now, a transfer of several files when it ends.
+                if entry.ok && matches!(entry.action.as_str(), "upload" | "delete") {
+                    if this.progress.is_some() {
+                        this.remote_changed = true;
+                    } else {
+                        cx.emit(FolderEvent::RemoteChanged);
+                    }
+                }
                 this.log.push(entry.clone());
                 if this.log.len() > LOG_LIMIT {
                     this.log.drain(..this.log.len() - LOG_LIMIT);
@@ -91,6 +103,9 @@ impl SftpFolder {
             }
             CoreEvent::SftpProgress { root, progress } if *root == this.root => {
                 this.progress = progress.clone();
+                if progress.is_none() && std::mem::take(&mut this.remote_changed) {
+                    cx.emit(FolderEvent::RemoteChanged);
+                }
                 cx.notify();
             }
             _ => {}
@@ -117,7 +132,7 @@ impl SftpFolder {
             let (core, root) = (this.env.core.clone(), this.root.clone());
             spawn_core(cx, async move { sftp_api::sftp_close(&core, &root).await }).detach();
         }));
-        let mut this = Self { env, root, config: None, profile: None, log: Vec::new(), progress: None, last: None, operation: None, registered: false, pending_reveal: None, _subscriptions: subscriptions };
+        let mut this = Self { env, root, config: None, profile: None, log: Vec::new(), progress: None, remote_changed: false, last: None, operation: None, registered: false, pending_reveal: None, _subscriptions: subscriptions };
         this.config = this.read_config();
         this
     }

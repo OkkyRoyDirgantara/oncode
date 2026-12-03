@@ -31,7 +31,8 @@ The full design is in [docs/DESIGN.md](docs/DESIGN.md); the development guide is
 - New untitled file (`Ctrl+N`, saved via Save As), move line (`Ctrl+↑/↓` or `Alt+↑/↓`), copy line (`Shift+Alt+↑/↓`; `Ctrl+Shift+Alt+↑/↓` on Linux), delete line (`Ctrl+Shift+K`), toggle line / block comment (`Ctrl+/`, `Shift+Alt+A`)
 - Multi-cursor: add the next occurrence (`Ctrl+D`), select all occurrences (`Ctrl+Shift+L`), add a cursor above / below
 - **Go to Symbol** in the file (`Ctrl+Shift+O`) or the whole project (`Ctrl+T`): from the language server, or from the text without one
-- **Breadcrumbs** above the editor (the file's path and the symbols that contain the cursor) and an **Outline** view in the sidebar; both can follow the language server or the file's text
+- **Breadcrumbs** above the editor (the file's path and the symbols that contain the cursor) and an **Outline** section under the Explorer, as in VS Code, with an icon for each kind of symbol; both can follow the language server or the file's text
+- **Minimap** at the right of the editor, as in VS Code: the whole file drawn small in its syntax colors, with the lines changed against Git marked at its edge; click or drag it to scroll (View → Toggle Minimap, or `editor.minimap` in Settings)
 - A **right-click menu in the editor** with Go to Definition, Find References, Rename, Code Actions, Format, comments, and a Git submenu (Open Changes, Blame, Line History, File History, Open on Remote, Copy Permalink)
 - **Hot exit**: closing a window or quitting keeps unsaved changes (also of new files) and brings them back when the folder opens again; the last folder is reopened at startup (both can be turned off in Settings → Files)
 - `.editorconfig` (indentation, line endings and charset of new files, trailing whitespace, final newline); change a file's line ending or encoding from the status bar

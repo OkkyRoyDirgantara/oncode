@@ -66,6 +66,7 @@ fn setup(workbench: &mut Workbench, window: &mut Window, cx: &mut Context<Workbe
             }
         }
         FolderEvent::Saved(path) => upload_on_save(folder, path.clone(), window, cx),
+        FolderEvent::RemoteChanged => {}
     })
     .detach();
 }

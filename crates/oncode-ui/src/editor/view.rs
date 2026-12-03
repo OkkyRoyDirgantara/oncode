@@ -1,24 +1,28 @@
 //! The file tab view: a code editor on top of a [`Buffer`], or the picture of an image file.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::component::button::Button;
+use gpui_kit::component::highlighter::HighlightTheme;
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, Position, RopeExt as _, TabSize};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _};
 use gpui_kit::{
-    anchored, canvas, deferred, div, font, point, px, relative, size, AnyElement, App, AppContext as _, Bounds, ContentMask, Context, Anchor, Entity, EntityInputHandler as _,
-    FocusHandle, Focusable, FontWeight, Global, HighlightStyle, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels, Point, Render, SharedString,
+    anchored, canvas, deferred, div, fill, font, point, px, relative, size, AnyElement, App, AppContext as _, Bounds, ContentMask, Context, Anchor, DragMoveEvent, Entity,
+    EntityInputHandler as _, FocusHandle, Focusable, FontWeight, Global, HighlightStyle, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    ParentElement as _, Pixels, Point, Render, ScrollEvent, SharedString,
     TestSupportExt as _,
     StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task, TextAlign, TextRun, Window,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use oncode_core::settings::EditorSettings;
 
-use super::buffer::{AnnotationColumn, Buffer, BufferEvent, BufferStatus, Buffers, BuffersEvent, Reveal};
+use super::buffer::{AnnotationColumn, Buffer, BufferEvent, BufferStatus, Buffers, BuffersEvent, LineChange, Reveal};
 use super::image::ImageView;
 use super::language::language_for_path;
+use super::minimap::{self, Geometry, ScrollTarget, SliderDrag};
 use crate::overlay::{self, Choice};
 use crate::workbench::{Env, TabContent, WorkbenchEvent};
 
@@ -69,6 +73,17 @@ pub struct FileView {
     annotation_rows: Rc<RefCell<Vec<(u32, Pixels)>>>,
     /// Reading the file's symbols again (for the breadcrumbs and the Outline view), a little after an edit.
     _symbols: Task<()>,
+    /// The language the editor highlights the file as (`text` without a grammar); the minimap uses it too.
+    highlighter: &'static str,
+    /// The minimap's lines once laid out, with the highlight theme that colored them.
+    minimap_lines: Option<(minimap::Lines, Arc<HighlightTheme>)>,
+    /// The minimap as painted in the last frame, for the mouse.
+    minimap_painted: Rc<Cell<Option<(Bounds<Pixels>, Geometry)>>>,
+    /// Where the minimap's slider was grabbed, from its top.
+    minimap_grab: f32,
+    minimap_hovered: bool,
+    /// Laying the minimap's lines out again, a little after an edit.
+    _minimap: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -77,6 +92,30 @@ const SYMBOLS_DELAY: std::time::Duration = std::time::Duration::from_millis(300)
 
 /// Width of the annotation column (e.g. blame) to the left of the editor.
 const ANNOTATION_WIDTH: f32 = 260.;
+
+/// Where the editor stands, for a minimap `height` tall, from its layout of this frame.
+fn minimap_geometry(state: &EditorState, height: f32) -> Option<Geometry> {
+    let line_height = f32::from(state.line_height()?);
+    let viewport = f32::from(state.text_bounds()?.size.height);
+    if line_height <= 0. {
+        return None;
+    }
+    let map = state.display_map();
+    let rows = map.display_row_count().max(1);
+    let scroll = (-f32::from(state.scroll_offset().y)).max(0.);
+    let top_row = ((scroll / line_height) as usize).min(rows - 1);
+    let end_row = (((scroll + viewport) / line_height).ceil() as usize).clamp(top_row + 1, rows);
+    let top_line = map.display_row_to_buffer_line(top_row);
+    let end_line = map.display_row_to_buffer_line(end_row - 1) + 1;
+    let max_scroll = (rows as f32 * line_height - viewport).max(0.);
+    Some(Geometry {
+        height,
+        lines: state.text().lines_len().max(1),
+        top_line: top_line as f32,
+        visible_lines: end_line.saturating_sub(top_line).max(1) as f32,
+        scroll_fraction: if max_scroll > 0. { (scroll / max_scroll).min(1.) } else { 0. },
+    })
+}
 
 /// The visible lines (from 1) and the top of each in window coordinates, from the editor layout of this
 /// frame (folded lines have no position and are left out).
@@ -169,9 +208,13 @@ impl FileView {
                 BufferEvent::Loaded => {
                     this.apply_reveal(window, cx);
                     this.refresh_symbols(false, window, cx);
+                    this.refresh_minimap(false, window, cx);
                 }
                 BufferEvent::Saved => this.refresh_symbols(false, window, cx),
-                BufferEvent::Edited => this.refresh_symbols(true, window, cx),
+                BufferEvent::Edited => {
+                    this.refresh_symbols(true, window, cx);
+                    this.refresh_minimap(true, window, cx);
+                }
                 BufferEvent::ConfigChanged => this.apply_indentation(cx),
             }),
             cx.subscribe_in(&symbol_cache, window, |this, _, event: &super::document_symbols::SymbolCacheEvent, window, cx| match event {
@@ -182,10 +225,18 @@ impl FileView {
             cx.subscribe_in(&buffers, window, |this, _, event: &BuffersEvent, window, cx| match event {
                 BuffersEvent::Reveal(path) if path == this.buffer.read(cx).path() => this.apply_reveal(window, cx),
                 BuffersEvent::LineHintsChanged | BuffersEvent::SignatureChanged => cx.notify(),
+                BuffersEvent::LineMarksChanged(path) if this.settings.minimap && path == this.buffer.read(cx).path() => cx.notify(),
                 _ => {}
             }),
             // The end-of-line hint follows the cursor line.
             cx.observe(&state, |_, _, cx| cx.notify()),
+            // The minimap's colors follow the theme.
+            cx.observe_global_in::<gpui_kit::component::Theme>(window, |this, window, cx| {
+                let current = &cx.theme().highlight_theme;
+                if this.minimap_lines.as_ref().is_some_and(|(_, theme)| !Arc::ptr_eq(theme, current)) {
+                    this.refresh_minimap(false, window, cx);
+                }
+            }),
             // Starting to edit turns a preview tab into a permanent tab.
             cx.subscribe_in(&state, window, |this, _, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -206,7 +257,25 @@ impl FileView {
             }));
         }
 
-        let mut this = Self { env, buffers, buffer, state, image, settings, painted_hint: Rc::default(), occurrences: None, annotation_rows: Rc::default(), _symbols: Task::ready(()), _subscriptions: subscriptions };
+        let mut this = Self {
+            env,
+            buffers,
+            buffer,
+            state,
+            image,
+            settings,
+            painted_hint: Rc::default(),
+            occurrences: None,
+            annotation_rows: Rc::default(),
+            _symbols: Task::ready(()),
+            highlighter,
+            minimap_lines: None,
+            minimap_painted: Rc::default(),
+            minimap_grab: 0.,
+            minimap_hovered: false,
+            _minimap: Task::ready(()),
+            _subscriptions: subscriptions,
+        };
         // `Workbench` is borrowed while tabs are built; the settings are read afterwards.
         cx.defer_in(window, |this, window, cx| {
             if let Some(workbench) = this.env.workbench.upgrade() {
@@ -324,6 +393,7 @@ impl FileView {
         if settings == self.settings {
             return;
         }
+        let minimap_changed = settings.minimap != self.settings.minimap || settings.tab_size != self.settings.tab_size;
         let (tab_size, spaces) = self.buffer.read(cx).indentation(&settings);
         self.state.update(cx, |state, cx| {
             state.set_line_number(settings.line_numbers, window, cx);
@@ -331,7 +401,178 @@ impl FileView {
             state.set_tab_size(TabSize { tab_size: tab_size as usize, hard_tabs: !spaces }, cx);
         });
         self.settings = settings;
+        if minimap_changed {
+            if self.settings.minimap {
+                self.refresh_minimap(false, window, cx);
+            } else {
+                self.minimap_lines = None;
+                self._minimap = Task::ready(());
+            }
+        }
         cx.notify();
+    }
+
+    /// Lays the minimap's lines out again on a background thread (`later`: a little after an edit, not
+    /// at every key).
+    fn refresh_minimap(&mut self, later: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.image.is_some() || !self.settings.minimap || !matches!(self.buffer.read(cx).status(), BufferStatus::Ready) {
+            return;
+        }
+        let theme = cx.theme().highlight_theme.clone();
+        let default = cx.theme().foreground;
+        let language = self.highlighter;
+        self._minimap = cx.spawn_in(window, async move |this, cx| {
+            if later {
+                cx.background_executor().timer(SYMBOLS_DELAY).await;
+            }
+            let Ok((text, tab_size, highlight)) = this.update(cx, |this, cx| {
+                let buffer = this.buffer.read(cx);
+                let (tab_size, _) = buffer.indentation(&this.settings);
+                (this.state.read(cx).text().clone(), tab_size as usize, !buffer.is_large())
+            }) else {
+                return;
+            };
+            let colors = theme.clone();
+            let lines = cx.background_spawn(async move { minimap::compute(text, language, colors, default, tab_size, highlight) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.minimap_lines = Some((Arc::new(lines), theme));
+                cx.notify();
+            });
+        });
+    }
+
+    /// The minimap's lines, once laid out (for tests).
+    pub fn minimap_lines(&self) -> Option<minimap::Lines> {
+        self.minimap_lines.as_ref().map(|(lines, _)| lines.clone())
+    }
+
+    /// Scrolls the editor for the minimap.
+    fn minimap_scroll_to(&mut self, target: ScrollTarget, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| {
+            let (Some(line_height), Some(bounds)) = (state.line_height(), state.text_bounds()) else { return };
+            let line_height = f32::from(line_height);
+            let map = state.display_map();
+            let max_scroll = (map.display_row_count().max(1) as f32 * line_height - f32::from(bounds.size.height)).max(0.);
+            let scroll = match target {
+                ScrollTarget::Line(line) => map.buffer_line_to_display_row(line.max(0.) as usize) as f32 * line_height,
+                ScrollTarget::Fraction(fraction) => fraction * max_scroll,
+            };
+            let x = state.scroll_offset().x;
+            state.set_scroll_offset(point(x, px(-scroll.clamp(0., max_scroll))), cx);
+        });
+    }
+
+    /// A press on the minimap: on the slider it starts dragging it; elsewhere that line is scrolled to
+    /// the middle of the editor (and dragging goes on from there).
+    fn minimap_mouse_down(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some((bounds, geometry)) = self.minimap_painted.get() else { return };
+        let y = f32::from(position.y - bounds.origin.y);
+        if geometry.on_slider(y) {
+            self.minimap_grab = y - geometry.slider_top();
+        } else {
+            self.minimap_grab = geometry.slider_height() / 2.;
+            self.minimap_scroll_to(geometry.target_for_click(y), cx);
+        }
+    }
+
+    fn minimap_drag_to(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some((bounds, geometry)) = self.minimap_painted.get() else { return };
+        let top = f32::from(position.y - bounds.origin.y) - self.minimap_grab;
+        self.minimap_scroll_to(geometry.target_for_slider_top(top), cx);
+    }
+
+    /// The minimap column at the right of the editor: the lines, what differs from Git along its left
+    /// edge (as VS Code shows it), the cursor line, and the slider over the lines the editor shows.
+    fn minimap(&self, cx: &mut Context<Self>) -> AnyElement {
+        let state = self.state.clone();
+        let painted = self.minimap_painted.clone();
+        let lines = self.minimap_lines();
+        let marks = self.buffers.read(cx).line_marks(self.buffer.read(cx).path());
+        let theme = cx.theme();
+        let (added, modified, deleted) = (theme.green, theme.blue, theme.red);
+        let dragging = cx.has_active_drag();
+        let slider = theme.foreground.opacity(if dragging { 0.3 } else if self.minimap_hovered { 0.22 } else { 0.13 });
+        let cursor_color = theme.foreground.opacity(0.18);
+        let id = cx.entity_id();
+        let layer = canvas(
+            move |bounds, _, cx| {
+                let state = state.read(cx);
+                (minimap_geometry(state, f32::from(bounds.size.height)), state.cursor_position().line as usize)
+            },
+            move |bounds, (geometry, cursor_line), window, _| {
+                let Some(geometry) = geometry else {
+                    painted.set(None);
+                    return;
+                };
+                painted.set(Some((bounds, geometry)));
+                let scroll = geometry.content_scroll();
+                let line_top = |line: usize| bounds.origin.y + px(line as f32 * minimap::LINE_HEIGHT - scroll);
+                window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                    if let Some(lines) = &lines {
+                        let first = (scroll / minimap::LINE_HEIGHT) as usize;
+                        let count = (geometry.height / minimap::LINE_HEIGHT).ceil() as usize + 1;
+                        for (index, runs) in lines.iter().enumerate().skip(first).take(count) {
+                            let y = line_top(index);
+                            for run in runs {
+                                let x = bounds.origin.x + px(minimap::PADDING + run.column as f32 * minimap::COLUMN_WIDTH);
+                                let width = px(run.len as f32 * minimap::COLUMN_WIDTH);
+                                window.paint_quad(fill(Bounds::new(point(x, y), size(width, px(minimap::LINE_HEIGHT))), run.color.opacity(0.7)));
+                            }
+                        }
+                    }
+                    if let Some(marks) = &marks {
+                        let (first, last) = (scroll / minimap::LINE_HEIGHT, (scroll + geometry.height) / minimap::LINE_HEIGHT);
+                        for mark in marks.iter().filter(|mark| mark.lines.end as f32 >= first && mark.lines.start as f32 <= last) {
+                            let (color, height) = match mark.change {
+                                LineChange::Added => (added, (mark.lines.end - mark.lines.start) as f32 * minimap::LINE_HEIGHT),
+                                LineChange::Modified => (modified, (mark.lines.end - mark.lines.start) as f32 * minimap::LINE_HEIGHT),
+                                // Deleted lines take no room: a short mark where they were.
+                                LineChange::Deleted => (deleted, minimap::LINE_HEIGHT),
+                            };
+                            let top = line_top(mark.lines.start as usize) - if mark.change == LineChange::Deleted { px(minimap::LINE_HEIGHT / 2.) } else { px(0.) };
+                            window.paint_quad(fill(Bounds::new(point(bounds.origin.x, top), size(px(minimap::CHANGE_WIDTH), px(height.max(minimap::LINE_HEIGHT)))), color));
+                        }
+                    }
+                    window.paint_quad(fill(Bounds::new(point(bounds.origin.x, line_top(cursor_line)), size(bounds.size.width, px(minimap::LINE_HEIGHT))), cursor_color));
+                    let slider_bounds = Bounds::new(point(bounds.origin.x, bounds.origin.y + px(geometry.slider_top())), size(bounds.size.width, px(geometry.slider_height())));
+                    window.paint_quad(fill(slider_bounds, slider));
+                });
+            },
+        )
+        .size_full();
+        div()
+            .id("editor-minimap")
+            .test_support()
+            .w(px(minimap::WIDTH))
+            .flex_none()
+            .h_full()
+            .child(layer)
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                this.minimap_hovered = *hovered;
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.minimap_mouse_down(event.position, cx);
+                }),
+            )
+            .on_drag(SliderDrag(id), |drag, _, _, cx| cx.new(|_| drag.clone()))
+            .on_drag_move::<SliderDrag>(cx.listener(move |this, event: &DragMoveEvent<SliderDrag>, _, cx| {
+                if event.drag(cx).0 == id {
+                    this.minimap_drag_to(event.event.position, cx);
+                }
+            }))
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                this.state.update(cx, |state, cx| {
+                    let Some(line_height) = state.line_height() else { return };
+                    let delta = event.delta.pixel_delta(line_height);
+                    let offset = state.scroll_offset();
+                    state.set_scroll_offset(point(offset.x, offset.y + delta.y), cx);
+                });
+            }))
+            .into_any_element()
     }
 
     /// The file's `.editorconfig` changed what its indentation should be.
@@ -609,7 +850,8 @@ impl Render for FileView {
                         .children(hint)
                         .children(signature);
                     let breadcrumbs = self.breadcrumbs(cx);
-                    v_flex().size_full().children(breadcrumbs).child(h_flex().w_full().flex_1().min_h_0().children(annotations).child(editor)).into_any_element()
+                    let minimap = self.settings.minimap.then(|| self.minimap(cx));
+                    v_flex().size_full().children(breadcrumbs).child(h_flex().w_full().flex_1().min_h_0().children(annotations).child(editor).children(minimap)).into_any_element()
                 }
             },
         };

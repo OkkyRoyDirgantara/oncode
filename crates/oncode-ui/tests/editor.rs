@@ -652,9 +652,18 @@ async fn change_end_of_line_and_encoding(cx: &mut TestAppContext) {
     assert!(!cx.update(|cx| buffer.read(cx).is_dirty()));
 }
 
-/// The breadcrumbs above the editor show the path and the symbols that contain the cursor; the Outline view
-/// lists the file's symbols as a tree and a click moves the cursor. Without a language server both come
-/// from the text patterns.
+/// Stands in for the Explorer (another crate), whose sidebar view the Outline section sits under.
+struct FakeExplorer;
+
+impl gpui_kit::Render for FakeExplorer {
+    fn render(&mut self, _: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Self>) -> impl gpui_kit::IntoElement {
+        gpui_kit::div()
+    }
+}
+
+/// The breadcrumbs above the editor show the path and the symbols that contain the cursor; the Outline, a
+/// section under the Explorer, lists the file's symbols as a tree and a click moves the cursor. Without a
+/// language server both come from the text patterns.
 #[gpui_kit::test]
 async fn breadcrumbs_and_outline_follow_the_cursor_without_a_language_server(cx: &mut TestAppContext) {
     let app = TestApp::new(cx);
@@ -681,8 +690,25 @@ async fn breadcrumbs_and_outline_follow_the_cursor_without_a_language_server(cx:
         assert!(shown, "{id} is shown");
     }
 
-    // The Outline view: the class with its methods, then main; a click on main moves the cursor there.
-    cx.update(|cx| workbench.update(cx, |w, cx| w.show_sidebar("outline", cx)));
+    // The Outline is a section under the Explorer, collapsed at first: only its header shows.
+    cx.update(|cx| {
+        workbench.update(cx, |w, cx| {
+            w.register_sidebar(oncode_ui::workbench::SidebarView::new("explorer", "Explorer", oncode_ui::Lucide::Files, 10, |_, _, cx| {
+                use gpui_kit::AppContext as _;
+                cx.new(|_| FakeExplorer).into()
+            }));
+            w.show_sidebar("explorer", cx);
+        })
+    });
+    cx.run_until_parked();
+    let (header, rows) = window.update(cx, |window, cx| {
+        window.render_frame(cx);
+        (window.try_find("sidebar-section-outline").is_some(), window.try_find("outline-row-0").is_some())
+    });
+    assert!(header && !rows, "collapsed: the header without the symbols");
+
+    // Focus on Outline View expands it: the class with its methods, then main; a click on main moves the cursor there.
+    assert!(window.run_command(cx, "outline.focus"));
     cx.run_until_parked();
     for index in 0..4usize {
         let shown = window.update(cx, |window, cx| {
@@ -709,4 +735,77 @@ async fn breadcrumbs_and_outline_follow_the_cursor_without_a_language_server(cx:
         window.try_find(gpui_kit::SharedString::from("outline-row-1")).is_none() && window.try_find(gpui_kit::SharedString::from("outline-row-3")).is_some()
     });
     assert!(hidden, "the methods are hidden, main is still shown");
+
+    // Clicking the header collapses the section again; the choice is remembered for the next session.
+    window.update(cx, |window, cx| {
+        window.render_frame(cx);
+        window.click("sidebar-section-outline", cx);
+    });
+    cx.run_until_parked();
+    let rows = window.update(cx, |window, cx| {
+        window.render_frame(cx);
+        window.try_find("outline-row-0").is_some()
+    });
+    assert!(!rows, "collapsed again");
+    window.wait_until(cx, "the collapsed section is stored", |_, _| app.core.store.sidebar_section_expanded("outline") == Some(false)).await;
+}
+
+/// The minimap at the right of the editor: the file's lines in their syntax colors; a click scrolls the
+/// editor there, the mouse wheel and dragging the slider scroll it, and Toggle Minimap turns it off.
+#[gpui_kit::test]
+async fn the_minimap_shows_the_file_and_scrolls_the_editor(cx: &mut TestAppContext) {
+    use gpui_kit::{point, px, ScrollDelta};
+    let app = TestApp::new(cx);
+    let text: String = (0..600).map(|i| format!("fn item_{i}() {{ let value = {i}; }}\n")).collect();
+    let project = app.project(&[("src/long.rs", text.as_str())]);
+    let window = app.open(Some(&project), cx).await;
+    let workbench = window.workbench(cx);
+    let path = project.join("src/long.rs").to_string_lossy().into_owned();
+    window.update(cx, |window, cx| workbench.update(cx, |workbench, cx| open_file(workbench, OpenFile::new(&path), window, cx)));
+    window.wait_until(cx, "file loaded", |_, cx| active_file(workbench.read(cx), cx).is_some_and(|(_, buffer, _)| buffer.read(cx).is_ready())).await;
+    let (view, _, state) = cx.update(|cx| active_file(workbench.read(cx), cx).unwrap());
+    window.wait_until(cx, "minimap laid out", |_, cx| view.read(cx).minimap_lines().is_some_and(|lines| lines.len() > 600)).await;
+
+    // `fn` and `let` are drawn in another color than the names.
+    let lines = cx.update(|cx| view.read(cx).minimap_lines().unwrap());
+    let first = &lines[0];
+    assert!(first.len() >= 3 && first.iter().any(|run| run.color != first[0].color), "{first:?}");
+
+    let scroll = |window: &TestWindow, cx: &mut TestAppContext| {
+        window.update(cx, |window, cx| window.render_frame(cx));
+        cx.update(|cx| -f32::from(state.read(cx).scroll_offset().y))
+    };
+    assert_eq!(scroll(&window, cx), 0.);
+
+    // A click near the bottom of the minimap scrolls far down.
+    let height = window.update(cx, |window, cx| {
+        window.render_frame(cx);
+        window.find("editor-minimap").bounds().size.height
+    });
+    window.update(cx, |window, cx| window.click_at("editor-minimap", point(px(50.), height - px(5.)), cx));
+    let after_click = scroll(&window, cx);
+    assert!(after_click > 5000., "scrolled near the end: {after_click}");
+
+    // The mouse wheel over the minimap scrolls the editor.
+    window.update(cx, |window, cx| window.scroll("editor-minimap", ScrollDelta::Pixels(point(px(0.), px(400.))), cx));
+    let after_wheel = scroll(&window, cx);
+    assert!((after_click - after_wheel - 400.).abs() < 1., "400 px up: {after_click} → {after_wheel}");
+
+    // Dragging the slider to the top scrolls back to the start.
+    let minimap = window.update(cx, |window, cx| {
+        window.render_frame(cx);
+        window.find("editor-minimap").bounds()
+    });
+    window.update(cx, |window, cx| window.drag(point(minimap.origin.x + px(50.), minimap.bottom() - px(10.)), point(minimap.origin.x + px(50.), minimap.origin.y), cx));
+    assert_eq!(scroll(&window, cx), 0., "back at the top");
+
+    // Toggle Minimap turns it off (a user setting).
+    assert!(window.run_command(cx, "editor.toggleMinimap"));
+    window.wait_until(cx, "setting changed", |_, cx| !workbench.read(cx).settings().editor.minimap).await;
+    let shown = window.update(cx, |window, cx| {
+        window.render_frame(cx);
+        window.try_find("editor-minimap").is_some()
+    });
+    assert!(!shown, "the minimap is gone");
+    assert!(!app.core.user_settings().editor.minimap, "saved in the settings");
 }
