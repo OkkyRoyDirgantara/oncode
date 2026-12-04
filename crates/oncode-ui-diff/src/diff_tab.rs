@@ -13,7 +13,7 @@ use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Disableable as _, Ic
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, App, AppContext as _, ClickEvent, Context, ElementId, Entity, FocusHandle, Focusable, Global, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
-    Render, SharedString, Styled as _, Subscription, Task, WeakEntity, Window,
+    Render, SharedString, Styled as _, Subscription, Task, TestSupportExt as _, WeakEntity, Window,
 };
 use oncode_core::api::git;
 use oncode_core::AppError;
@@ -712,6 +712,8 @@ impl DiffView {
             .size_full();
 
         let identical = total == 0 && a.exists == b.exists;
+        // Line endings are not compared: different bytes without a change differ in CRLF/LF only.
+        let message = if a.fingerprint == b.fingerprint { "Both versions are identical." } else { "The versions differ only in line endings (CRLF / LF)." };
         v_flex()
             .size_full()
             .when(split && total > 0, |el| {
@@ -730,7 +732,7 @@ impl DiffView {
                 )
             })
             .when(identical, |el| {
-                el.child(div().id("diff-identical").w_full().flex_none().px_3().py_1().text_xs().text_color(theme.muted_foreground).border_b_1().border_color(theme.border).child("Both versions are identical."))
+                el.child(div().id("diff-identical").test_support().w_full().flex_none().px_3().py_1().text_xs().text_color(theme.muted_foreground).border_b_1().border_color(theme.border).child(message))
             })
             .child(div().flex_1().min_h_0().w_full().child(diff))
             .into_any_element()

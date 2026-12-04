@@ -221,3 +221,116 @@ async fn tab_bar_buttons_open_the_preview_and_go_back_to_the_source(cx: &mut Tes
     });
     assert_eq!(has_button, 0, "main.rs replaces README as the active tab: no preview button");
 }
+
+/// A document longer than the tab scrolls: the wheel moves the content, and it can reach the end.
+#[gpui_kit::test]
+async fn long_preview_scrolls_vertically(cx: &mut TestAppContext) {
+    let app = TestApp::new(cx);
+    cx.update(oncode_ui_markdown::init);
+    let body: String = (1..=150).map(|n| format!("Paragraph number {n}.\n\n")).collect();
+    let project = app.project(&[("LONG.md", &format!("# Long\n\n{body}"))]);
+    let window = app.open(Some(&project), cx).await;
+    let workbench = window.workbench(cx);
+    let path = project.join("LONG.md").to_string_lossy().into_owned();
+    window.update(cx, |window, cx| workbench.update(cx, |workbench, cx| open_file(workbench, OpenFile::new(&path), window, cx)));
+    window.wait_until(cx, "LONG loaded", |_, cx| active_file(workbench.read(cx), cx).is_some_and(|(_, buffer, _)| buffer.read(cx).is_ready())).await;
+    window.update(cx, |window, cx| {
+        window.render_frame(cx);
+        window.press("secondary-shift-v", cx);
+    });
+    cx.run_until_parked();
+    let preview = preview(&window, cx).expect("preview tab is active");
+    window.wait_until(cx, "preview content", |_, cx| !preview.read(cx).text().is_empty()).await;
+    for _ in 0..10 {
+        window.update(cx, |window, cx| window.render_frame(cx));
+        cx.run_until_parked();
+    }
+    let top_of = |window: &TestWindow, cx: &mut TestAppContext, needle: &str| {
+        window.update(cx, |window, cx| {
+            window.render_frame(cx);
+            gpui_kit::base::test_support::texts(window).iter().find(|t| t.text().contains(needle)).map(|t| t.bounds().top())
+        })
+    };
+    let before = top_of(&window, cx, "Paragraph number 1.").expect("first paragraph painted");
+    let viewport = window.update(cx, |window, cx| {
+        window.render_frame(cx);
+        window.find("markdown-preview").bounds()
+    });
+    window.update(cx, |window, cx| window.scroll("markdown-preview", gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-400.))), cx));
+    cx.run_until_parked();
+    let after = top_of(&window, cx, "Paragraph number 1.");
+    println!("viewport {viewport:?}, before {before:?}, after {after:?}");
+    assert!(after.is_none_or(|after| after < before - gpui_kit::px(100.)), "the wheel scrolls the preview");
+
+    // Far enough down, the last paragraph is inside the viewport.
+    for _ in 0..40 {
+        window.update(cx, |window, cx| window.scroll("markdown-preview", gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-400.))), cx));
+        cx.run_until_parked();
+    }
+    let last = top_of(&window, cx, "Paragraph number 150.").expect("last paragraph painted");
+    assert!(last < viewport.bottom() && last > viewport.top(), "the end of the document can be reached: {last:?} in {viewport:?}");
+}
+
+/// Draws frames until `condition` holds (the diagrams' pictures are made when they are first drawn).
+async fn draw_until(window: &TestWindow, cx: &mut TestAppContext, what: &str, mut condition: impl FnMut(&mut gpui_kit::Window, &mut gpui_kit::App) -> bool) {
+    for _ in 0..500 {
+        let done = window.update(cx, |window, cx| {
+            window.render_frame(cx);
+            condition(window, cx)
+        });
+        if done {
+            return;
+        }
+        cx.run_until_parked();
+        cx.executor().timer(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("waited too long: {what}");
+}
+
+/// A ```mermaid block is drawn as its diagram, not shown as code. Editing it replaces the picture (the old
+/// one is let go), and a diagram that cannot be read shows why.
+#[gpui_kit::test]
+async fn mermaid_blocks_are_drawn_as_diagrams(cx: &mut TestAppContext) {
+    let app = TestApp::new(cx);
+    cx.update(oncode_ui_markdown::init);
+    let document = "# Flow\n\n```mermaid\ngraph TD\n    Alpha --> Beta\n```\n\nAfter the diagram.\n";
+    let project = app.project(&[("FLOW.md", document)]);
+    let window = app.open(Some(&project), cx).await;
+    let workbench = window.workbench(cx);
+    let path = project.join("FLOW.md").to_string_lossy().into_owned();
+    window.update(cx, |window, cx| workbench.update(cx, |workbench, cx| open_file(workbench, OpenFile::new(&path), window, cx)));
+    window.wait_until(cx, "FLOW loaded", |_, cx| active_file(workbench.read(cx), cx).is_some_and(|(_, buffer, _)| buffer.read(cx).is_ready())).await;
+    let (_, _, editor) = cx.update(|cx| active_file(workbench.read(cx), cx).unwrap());
+    window.update(cx, |window, cx| {
+        window.render_frame(cx);
+        window.press("secondary-shift-v", cx);
+    });
+    cx.run_until_parked();
+    let preview = preview(&window, cx).expect("preview tab is active");
+    window.wait_until(cx, "preview content", |_, cx| preview.read(cx).text() == document).await;
+
+    draw_until(&window, cx, "the diagram is drawn", |window, cx| preview.read(cx).diagram_count() == (1, 1) && window.find_all("mermaid-picture").len() == 1).await;
+    let (painted, picture) = window.update(cx, |window, cx| {
+        window.render_frame(cx);
+        let painted: Vec<String> = gpui_kit::base::test_support::texts(window).iter().map(|t| t.text().to_string()).collect();
+        (painted, window.find("mermaid-picture").bounds())
+    });
+    assert!(painted.iter().any(|t| t.contains("After the diagram.")), "the rest of the document is shown: {painted:?}");
+    assert!(!painted.iter().any(|t| t.contains("Alpha -->") || t.contains("graph TD")), "the diagram source is not shown as code: {painted:?}");
+    assert!(picture.size.width > gpui_kit::px(20.) && picture.size.height > gpui_kit::px(20.), "the picture has its size: {picture:?}");
+
+    // An edited diagram gets a new picture; the old one is not kept.
+    let edited = document.replace("Beta", "Gamma");
+    window.update(cx, |window, cx| editor.update(cx, |state, cx| state.set_value(edited.clone(), window, cx)));
+    cx.update(|cx| editor.update(cx, |_, cx| cx.emit(gpui_kit::component::input::InputEvent::Change)));
+    window.wait_until(cx, "preview follows the edit", |_, cx| preview.read(cx).text() == edited).await;
+    draw_until(&window, cx, "only the edited diagram's picture is kept", |window, cx| preview.read(cx).diagram_count() == (1, 1) && window.find_all("mermaid-picture").len() == 1).await;
+
+    // A diagram that cannot be read shows the error, with its source.
+    let broken = "```mermaid\nthis is not a diagram\n```\n";
+    window.update(cx, |window, cx| editor.update(cx, |state, cx| state.set_value(broken, window, cx)));
+    cx.update(|cx| editor.update(cx, |_, cx| cx.emit(gpui_kit::component::input::InputEvent::Change)));
+    window.wait_until(cx, "preview follows the edit", |_, cx| preview.read(cx).text() == broken).await;
+    draw_until(&window, cx, "the error is shown", |window, cx| window.find_all("mermaid-error").len() == 1 && preview.read(cx).diagram_count() == (0, 0)).await;
+    assert!(window.update(cx, |window, _| window.find_all("mermaid-picture").is_empty()), "no picture is left");
+}

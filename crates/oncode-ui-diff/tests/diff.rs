@@ -126,3 +126,41 @@ async fn stages_selected_lines_and_switches_to_unified(cx: &mut TestAppContext) 
     assert_ne!(before, after);
     assert!(matches!(after, DiffMode::Unified | DiffMode::Split));
 }
+
+/// With `core.autocrlf` (Git for Windows' default) the index holds LF and the working tree CRLF. Editing two
+/// lines shows two changes, not the whole file as one, and staging one of them stages only that line.
+#[gpui_kit::test]
+async fn a_crlf_working_tree_shows_only_the_edited_lines(cx: &mut TestAppContext) {
+    let app = TestApp::new(cx);
+    let component = "<template>\n  <p>Hello</p>\n  <ul>\n    <li>1</li>\n    <li>2</li>\n    <li>3</li>\n  </ul>\n  <p>World</p>\n</template>\n";
+    let project = app.git_project(&[("App.vue", component)]);
+    git(&project, &["config", "core.autocrlf", "true"]);
+    let edited = component.replace("Hello", "Hi").replace("World", "Earth");
+    std::fs::write(project.join("App.vue"), edited.replace('\n', "\r\n")).unwrap();
+    let (window, workbench, root) = open(&app, &project, cx).await;
+
+    let view = open_diff_tab(&window, &workbench, &root, "App.vue", DiffSource::Worktree, cx).await;
+    assert_eq!(cx.update(|cx| view.read(cx).change_count()), 2, "one change per edited line, not the whole file");
+
+    click(&window, cx, "diff-stage-0");
+    window.wait_until(cx, "the change enters the index", |_, _| !git(&project, &["diff", "--cached", "--name-only"]).trim().is_empty()).await;
+    assert_eq!(changed_lines(&git(&project, &["diff", "--cached", "-U0"])), ["-  <p>Hello</p>", "+  <p>Hi</p>"], "only the first line is staged");
+    assert_eq!(git(&project, &["show", ":App.vue"]), component.replace("Hello", "Hi"), "the index keeps LF");
+}
+
+/// A file whose line endings changed and nothing else has no change to show, and says why it is listed.
+#[gpui_kit::test]
+async fn a_line_ending_only_change_has_no_changes(cx: &mut TestAppContext) {
+    let app = TestApp::new(cx);
+    let project = app.git_project(&[("App.vue", "<template>\n</template>\n")]);
+    std::fs::write(project.join("App.vue"), "<template>\r\n</template>\r\n").unwrap();
+    let (window, workbench, root) = open(&app, &project, cx).await;
+
+    let view = open_diff_tab(&window, &workbench, &root, "App.vue", DiffSource::Worktree, cx).await;
+    assert_eq!(cx.update(|cx| view.read(cx).change_count()), 0);
+    let banner = window.update(cx, |window, cx| {
+        window.render_frame(cx);
+        window.find_all("diff-identical").len()
+    });
+    assert_eq!(banner, 1, "the view says the versions differ only in line endings");
+}
