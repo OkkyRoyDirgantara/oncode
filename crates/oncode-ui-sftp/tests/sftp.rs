@@ -227,3 +227,118 @@ async fn sync_preview_remote_explorer_changed_files_and_the_ssh_terminal(cx: &mu
     assert_eq!(arguments[..3], ["-t".to_string(), "--".into(), TestSshd::HOST.into()]);
     assert!(arguments[3].starts_with(&format!("cd '{}'", remote.display())));
 }
+
+/// The Remote Explorer's rows as (profile, path, what): `profile` (+ ` active`, ` open`), `note`, or `entry`.
+fn remote_rows(window: &TestWindow, cx: &mut TestAppContext) -> Vec<(String, String, String)> {
+    use oncode_ui_sftp::remote_explorer::RowKind;
+    let workbench = window.workbench(cx);
+    cx.update(|cx| {
+        let Some(explorer) = oncode_ui_sftp::remote_explorer(workbench.read(cx)) else { return Vec::new() };
+        explorer
+            .read(cx)
+            .rows(cx)
+            .into_iter()
+            .map(|row| {
+                let what = match row.kind {
+                    RowKind::Profile { active, open, .. } => format!("profile{}{}", if active { " active" } else { "" }, if open { " open" } else { "" }),
+                    RowKind::Note { .. } => "note".into(),
+                    RowKind::Entry(_) => "entry".into(),
+                };
+                (row.profile, row.path, what)
+            })
+            .collect()
+    })
+}
+
+fn row(profile: &str, path: &str, what: &str) -> (String, String, String) {
+    (profile.into(), path.into(), what.into())
+}
+
+async fn wait_for_rows(window: &TestWindow, cx: &mut TestAppContext, expected: &[(String, String, String)]) {
+    for _ in 0..500 {
+        if remote_rows(window, cx) == expected {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        window.update(cx, |window, cx| window.render_frame(cx));
+        cx.run_until_parked();
+    }
+    assert_eq!(remote_rows(window, cx), expected);
+}
+
+#[gpui_kit::test]
+async fn several_profiles_are_listed_side_by_side_and_the_active_one_is_switched(cx: &mut TestAppContext) {
+    let Some(sshd) = TestSshd::start() else { return };
+    let app = TestApp::new(cx);
+    setup(&app, cx, &sshd);
+    let staging = remote_dir(&sshd);
+    let production = sshd.remote_root.join("prod");
+    std::fs::create_dir_all(&production).unwrap();
+    std::fs::write(staging.join("on-staging.txt"), "s").unwrap();
+    std::fs::write(production.join("on-production.txt"), "p").unwrap();
+    let project = app.git_project(&[("index.php", "<?php\n")]);
+    std::fs::create_dir_all(project.join(".oncode")).unwrap();
+    let profile = |remote: &Path| format!(r#"{{"host":"{}","remotePath":"{}"}}"#, TestSshd::HOST, remote.display());
+    let config = format!(r#"{{"defaultProfile":"staging","profiles":{{"staging":{},"production":{}}},"useGitignore":false}}"#, profile(&staging), profile(&production));
+    std::fs::write(project.join(".oncode/sftp.json"), config).unwrap();
+    let root = project.to_string_lossy().into_owned();
+    let window = app.open(Some(&project), cx).await;
+    let workbench = window.workbench(cx);
+    let folder = cx.update(|cx| oncode_ui_sftp::sftp_folder(workbench.read(cx)).expect("sftp state"));
+
+    // Each profile is a root; the active one (the default) is open and listed.
+    cx.update(|cx| workbench.update(cx, |w, cx| w.show_sidebar("sftp", cx)));
+    wait_for_rows(&window, cx, &[row("production", "", "profile"), row("staging", "", "profile active open"), row("staging", "on-staging.txt", "entry")]).await;
+    assert!(find(&window, cx, "sftp-remote-active-staging") && find(&window, cx, "sftp-status"));
+
+    // Another profile opens on its own, from its own server, and the active one stays.
+    window.update(cx, |window, cx| window.click("sftp-remote-profile-production", cx));
+    wait_for_rows(
+        &window,
+        cx,
+        &[row("production", "", "profile open"), row("production", "on-production.txt", "entry"), row("staging", "", "profile active open"), row("staging", "on-staging.txt", "entry")],
+    )
+    .await;
+    // Opening a file in its tree downloads it from that server.
+    window.update(cx, |window, cx| window.click("sftp-remote-1", cx));
+    wait_for_file(&window, cx, &project.join("on-production.txt"), "p").await;
+    assert_eq!(cx.update(|cx| folder.read(cx).profile_name()).as_deref(), Some("staging"));
+
+    // A profile's menu makes it the active one, remembered for the folder.
+    window.update(cx, |window, cx| {
+        window.render_frame(cx);
+        window.right_click("sftp-remote-profile-production", cx);
+    });
+    cx.run_until_parked();
+    window.update(cx, |window, cx| {
+        use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
+        window.render_frame(cx);
+        let item = window.find_by_label("Set as Active Profile").bounds().center();
+        window.pointer_move(item, None, cx);
+        window.pointer_down(item, gpui_kit::MouseButton::Left, cx);
+        window.pointer_up(item, gpui_kit::MouseButton::Left, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.update(|cx| folder.read(cx).profile_name()).as_deref(), Some("production"));
+    window.wait_until(cx, "remembered", |_, _| oncode_core::api::sftp::sftp_chosen_profile(&app.core, &root).as_deref() == Some("production")).await;
+    assert!(find(&window, cx, "sftp-remote-active-production") && !find(&window, cx, "sftp-remote-active-staging"));
+
+    // The switcher (status bar, header, SFTP: Set Profile) lists the profiles and switches back.
+    window.update(cx, |window, cx| {
+        window.render_frame(cx);
+        window.click("sftp-remote-profile", cx);
+    });
+    cx.run_until_parked();
+    window.update(cx, |window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("quick-pick-input").is_some(), "the switcher is open");
+        window.input("staging", cx);
+    });
+    cx.run_until_parked();
+    window.update(cx, |window, cx| {
+        window.render_frame(cx);
+        window.press("enter", cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.update(|cx| folder.read(cx).profile_name()).as_deref(), Some("staging"));
+}

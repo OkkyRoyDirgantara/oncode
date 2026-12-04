@@ -31,6 +31,7 @@ use oncode_ui::{repos, spawn_core, DraggedEntry, Env, FileMark, Lucide, TabDragP
 use oncode_workspace::DirEntry;
 use serde_json::Value;
 
+use crate::paste::{self, ExplorerClipboard, Pasted};
 use crate::restricted;
 use crate::tree::{
     ancestor_chain, base_name, build_decorations, can_move_into, decoration_for, dir_name, is_same_or_under, join_path, moved_path, relative_path, rewrite_file_tab, same_path,
@@ -1027,7 +1028,7 @@ impl Explorer {
         self.end_drop(cx);
         let Some(point) = self.drop_point(position) else { return };
         let sources = dropped.paths().iter().map(|path| path.to_string_lossy().into_owned()).collect();
-        self.copy_in(sources, point.dir, window, cx);
+        self.copy_in(sources, point.dir, false, window, cx);
     }
 
     /// Moves `from` (a file or folder) into the folder `to_dir`. Open buffers and tabs move
@@ -1066,23 +1067,107 @@ impl Explorer {
         .detach();
     }
 
-    /// Copies files and folders from outside the project (dragged from the OS) into `dest_dir`. It does not overwrite:
-    /// a name that already exists makes the whole copy rejected with a message.
-    fn copy_in(&mut self, sources: Vec<String>, dest_dir: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// Copies files and folders into `dest_dir`: dragged from the OS, or pasted. It does not overwrite. A dropped name
+    /// that already exists makes the whole copy rejected with a message; a pasted one (`keep_both`) gets a free name
+    /// (`notes copy.txt`), as in VS Code.
+    fn copy_in(&mut self, sources: Vec<String>, dest_dir: String, keep_both: bool, window: &mut Window, cx: &mut Context<Self>) {
         if sources.is_empty() {
             return;
         }
         let (core, label, dir) = (self.env.core.clone(), self.env.window.to_string(), dest_dir.clone());
-        let task = spawn_core(cx, async move { fs::fs_copy_into(&core, &label, sources, dir).await });
+        let task = spawn_core(cx, async move {
+            if keep_both {
+                fs::fs_paste_into(&core, &label, sources, dir).await
+            } else {
+                fs::fs_copy_into(&core, &label, sources, dir).await
+            }
+        });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |this, window, cx| match result {
-                Err(error) => overlay::show_error(&with_context(error, "Could not copy the dropped files".to_string()), window, cx),
+                Err(error) => overlay::show_error(&with_context(error, "Could not copy the files".to_string()), window, cx),
                 Ok(copied) => {
                     this.start_load(&dest_dir, cx);
                     if let Some(first) = copied.first() {
                         this.reveal(first, cx);
                     }
+                }
+            });
+        })
+        .detach();
+    }
+
+    // ----- Copy, Cut and Paste -----
+
+    /// Copy (or Cut) in the Explorer, as in VS Code: `path` is pasted elsewhere with Paste; a cut one is moved there,
+    /// and is drawn faded until then. Its path also goes on the system clipboard as text.
+    pub fn copy_entry(&mut self, path: &str, cut: bool, cx: &mut Context<Self>) {
+        let copied = ExplorerClipboard::new(vec![path.to_string()], cut);
+        cx.write_to_clipboard(ClipboardItem::new_string(copied.text.clone()));
+        cx.set_global(copied);
+        // Other windows draw their cut entries too.
+        cx.refresh_windows();
+    }
+
+    pub fn copy_selected(&mut self, cut: bool, cx: &mut Context<Self>) {
+        if let Some(path) = self.selected_entry().map(|entry| entry.path.clone()) {
+            self.copy_entry(&path, cut, cx);
+        }
+    }
+
+    /// What Paste would paste now: files or folders copied or cut in the Explorer or copied in the system's file
+    /// manager, or an image. `None` for text.
+    pub fn clipboard_contents(cx: &App) -> Option<Pasted> {
+        let item = cx.read_from_clipboard()?;
+        paste::pasted(&item, cx.try_global::<ExplorerClipboard>(), |path| path.exists())
+    }
+
+    /// Pastes what the clipboard holds into `dir` (by default the selected folder, the selected file's folder, or the
+    /// project folder), as in VS Code:
+    /// - files and folders copied in the Explorer or in the system's file manager are copied in; a name that is taken
+    ///   gets a free one (`notes copy.txt`), so a file can be pasted into its own folder;
+    /// - cut ones are moved there (open tabs follow, as for a rename), once;
+    /// - an image (a screenshot) becomes a new file `image.png` (`image-1.png`, … when the name is taken).
+    ///
+    /// What is pasted is selected in the tree. Returns false when there is nothing to paste (e.g. text).
+    pub fn paste(&mut self, dir: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let (Some(root), Some(dir)) = (self.root.clone(), dir.or_else(|| self.target_directory())) else { return false };
+        let Some(pasted) = Self::clipboard_contents(cx) else { return false };
+        match pasted {
+            Pasted::Explorer { paths, cut: true } => {
+                // Moved once; afterwards the text on the clipboard names files that are gone, so it pastes nothing.
+                cx.set_global(ExplorerClipboard::default());
+                cx.refresh_windows();
+                // Cut in another window's folder: copied, since only this folder's files can be moved from here.
+                let (inside, outside): (Vec<String>, Vec<String>) = paths.into_iter().partition(|path| is_same_or_under(path, &root));
+                for path in inside {
+                    if can_move_into(&root, &path, &dir) {
+                        self.move_entry(path, dir.clone(), window, cx);
+                    }
+                }
+                self.copy_in(outside, dir, true, window, cx);
+            }
+            Pasted::Explorer { paths, cut: false } => self.copy_in(paths, dir, true, window, cx),
+            Pasted::Files(paths) => self.copy_in(paths.iter().map(|path| path.to_string_lossy().into_owned()).collect(), dir, true, window, cx),
+            Pasted::Image { format, bytes } => self.paste_image(format, bytes, dir, window, cx),
+        }
+        true
+    }
+
+    fn paste_image(&mut self, format: gpui_kit::ImageFormat, bytes: Vec<u8>, dir: String, window: &mut Window, cx: &mut Context<Self>) {
+        let (core, label, target) = (self.env.core.clone(), self.env.window.to_string(), dir.clone());
+        let task = spawn_core(cx, async move {
+            // A screenshot from Windows is a bitmap: converted to PNG off the UI thread.
+            let (extension, bytes) = paste::image_file(format, bytes);
+            fs::fs_write_new_file(&core, &label, target, paste::IMAGE_STEM.to_string(), extension.to_string(), bytes).await
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Err(error) => overlay::show_error(&with_context(error, "Could not paste the image".to_string()), window, cx),
+                Ok(path) => {
+                    this.start_load(&dir, cx);
+                    this.reveal(&path, cx);
                 }
             });
         })
@@ -1116,6 +1201,8 @@ impl Explorer {
             (explorer.root.clone(), explorer.menu_target.as_deref().and_then(|path| explorer.tree.entry(path)).cloned())
         };
         let Some(root) = root else { return menu };
+        // Read once, when the menu opens.
+        let can_paste = Self::clipboard_contents(cx).is_some();
         // The action runs after the menu closes, outside the menu's own update.
         let item = |label: &str, run: Box<dyn Fn(&mut Self, &mut Window, &mut Context<Self>)>| {
             let this = this.clone();
@@ -1138,12 +1225,19 @@ impl Explorer {
                 }
                 // Inside the clicked folder; for a file, in its parent folder.
                 let dir = if entry.is_dir { entry.path.clone() } else { dir_name(&entry.path).to_string() };
-                let (new_file_dir, new_folder_dir) = (dir.clone(), dir);
+                let (new_file_dir, new_folder_dir, paste_dir) = (dir.clone(), dir.clone(), dir);
                 let (rename, delete) = (entry.clone(), entry.clone());
+                let (cut, copied) = (entry.path.clone(), entry.path.clone());
                 let (copy, copy_relative, reveal) = (entry.path.clone(), entry.path.clone(), entry.path.clone());
                 let contributed = if entry.is_dir { FOLDER_COMMANDS } else { FILE_COMMANDS };
                 let menu = menu.item(item("New File…", Box::new(move |this, window, cx| this.new_entry(EntryKind::File, Some(new_file_dir.clone()), window, cx))))
                     .item(item("New Folder…", Box::new(move |this, window, cx| this.new_entry(EntryKind::Folder, Some(new_folder_dir.clone()), window, cx))))
+                    .separator()
+                    .item(item("Cut", Box::new(move |this, _, cx| this.copy_entry(&cut, true, cx))))
+                    .item(item("Copy", Box::new(move |this, _, cx| this.copy_entry(&copied, false, cx))))
+                    .item(item("Paste", Box::new(move |this, window, cx| {
+                        this.paste(Some(paste_dir.clone()), window, cx);
+                    })).disabled(!can_paste))
                     .separator()
                     .item(item("Rename…", Box::new(move |this, window, cx| this.rename_entry(rename.clone(), window, cx))))
                     .item(item("Delete (Move to Trash)…", Box::new(move |this, window, cx| this.delete_entry(delete.clone(), window, cx))))
@@ -1155,11 +1249,15 @@ impl Explorer {
             }
             // The project folder itself: the empty space below the rows, or the bar with its name.
             None => {
-                let (new_file_dir, new_folder_dir) = (root.clone(), root.clone());
+                let (new_file_dir, new_folder_dir, paste_dir) = (root.clone(), root.clone(), root.clone());
                 let (reveal, copy) = (root.clone(), root.clone());
                 let menu = menu
                     .item(item("New File…", Box::new(move |this, window, cx| this.new_entry(EntryKind::File, Some(new_file_dir.clone()), window, cx))))
                     .item(item("New Folder…", Box::new(move |this, window, cx| this.new_entry(EntryKind::Folder, Some(new_folder_dir.clone()), window, cx))))
+                    .separator()
+                    .item(item("Paste", Box::new(move |this, window, cx| {
+                        this.paste(Some(paste_dir.clone()), window, cx);
+                    })).disabled(!can_paste))
                     .separator()
                     .item(item(REVEAL_LABEL, Box::new(move |this, _, cx| this.reveal_in_file_manager(&reveal, cx))))
                     .item(item("Copy Path", Box::new(move |this, _, cx| this.copy_path(&copy, false, cx))));
@@ -1207,6 +1305,8 @@ impl Explorer {
         // Language / file type logo, and special folder icons (src, tests, node_modules, …).
         let icon = if entry.is_dir { folder_icon(&entry.path) } else { file_icon(&entry.path) };
         let ignored = entry.ignored;
+        // Cut and waiting to be pasted: faded, as in VS Code.
+        let cut = cx.try_global::<ExplorerClipboard>().is_some_and(|clipboard| clipboard.is_cut(&entry.path));
         let (path, is_dir) = (entry.path.clone(), entry.is_dir);
         let menu_path = entry.path.clone();
         let dragged = DraggedEntry { path: entry.path.clone(), is_dir: entry.is_dir };
@@ -1220,6 +1320,7 @@ impl Explorer {
             .pl(Self::row_padding(depth))
             .pr_2()
             .text_sm()
+            .when(cut, |el| el.opacity(0.5))
             .when(selected && focused, |el| el.bg(theme.list_active))
             .when(selected && !focused, |el| el.bg(theme.list_active.opacity(0.6)))
             .when(active && !selected, |el| el.bg(theme.list_hover))

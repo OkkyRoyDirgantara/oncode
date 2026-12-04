@@ -5593,6 +5593,7 @@ name = "oncode-ui-explorer"
 version = "0.4.2"
 dependencies = [
  "gpui-kit",
+ "image",
  "oncode-core",
  "oncode-git",
  "oncode-ui",

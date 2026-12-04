@@ -66,7 +66,7 @@ fn setup(workbench: &mut Workbench, window: &mut Window, cx: &mut Context<Workbe
             }
         }
         FolderEvent::Saved(path) => upload_on_save(folder, path.clone(), window, cx),
-        FolderEvent::RemoteChanged => {}
+        FolderEvent::RemoteChanged | FolderEvent::ProfileChanged => {}
     })
     .detach();
 }
@@ -114,7 +114,7 @@ fn register_configured(workbench: &mut Workbench, folder: &Entity<SftpFolder>, w
             None => overlay::toast_info("Open a file first.", window, cx),
         }),
         command("sftp.download", "SFTP: Download File", |folder, args, window, cx| match path_arg(args, window, cx) {
-            Some(path) => actions::download_paths(folder, vec![path], window, cx),
+            Some(path) => actions::download_paths(folder, vec![path], None, window, cx),
             None => overlay::toast_info("Open a file first.", window, cx),
         }),
         command("sftp.uploadFolder", "SFTP: Upload Folder", |folder, args, window, cx| {
@@ -124,14 +124,14 @@ fn register_configured(workbench: &mut Workbench, folder: &Entity<SftpFolder>, w
         }),
         command("sftp.downloadFolder", "SFTP: Download Folder", |folder, args, window, cx| {
             if let Some(path) = args.get(0).and_then(Value::as_str).map(String::from).or_else(|| mapped_root(folder, cx)) {
-                actions::download_paths(folder, vec![path], window, cx);
+                actions::download_paths(folder, vec![path], None, window, cx);
             }
         }),
         command("sftp.uploadChangedFiles", "SFTP: Upload Changed Files", |folder, _, window, cx| actions::upload_changed_files(folder, window, cx)).key("Ctrl+Alt+U"),
         command("sftp.syncLocalToRemote", "SFTP: Sync Local → Remote", |folder, args, window, cx| sync_tab::open_sync(folder, Direction::LocalToRemote, args.get(0).and_then(Value::as_str).map(String::from), window, cx)),
         command("sftp.syncRemoteToLocal", "SFTP: Sync Remote → Local", |folder, args, window, cx| sync_tab::open_sync(folder, Direction::RemoteToLocal, args.get(0).and_then(Value::as_str).map(String::from), window, cx)),
         command("sftp.diffWithRemote", "SFTP: Diff with Remote", |folder, args, window, cx| match path_arg(args, window, cx) {
-            Some(path) => actions::diff_with_remote(folder, path, window, cx),
+            Some(path) => actions::diff_with_remote(folder, path, None, window, cx),
             None => overlay::toast_info("Open a file first.", window, cx),
         }),
         command("sftp.revealInRemoteExplorer", "SFTP: Reveal in Remote Explorer", |folder, args, window, cx| {
@@ -139,7 +139,7 @@ fn register_configured(workbench: &mut Workbench, folder: &Entity<SftpFolder>, w
                 reveal_in_remote_explorer(folder, path, window, cx);
             }
         }),
-        command("sftp.openSshInTerminal", "SFTP: Open SSH in Terminal", |folder, _, window, cx| actions::open_ssh_terminal(folder, window, cx)),
+        command("sftp.openSshInTerminal", "SFTP: Open SSH in Terminal", |folder, _, window, cx| actions::open_ssh_terminal(folder, None, window, cx)),
         command("sftp.cancelTransfers", "SFTP: Cancel All Transfers", |folder, _, _, cx| {
             let folder = folder.read(cx);
             if let Some(operation) = &folder.operation {
@@ -205,24 +205,27 @@ fn register_configured(workbench: &mut Workbench, folder: &Entity<SftpFolder>, w
     cx.notify();
 }
 
-/// SFTP: Set Profile.
-fn set_profile(folder: &Entity<SftpFolder>, window: &mut Window, cx: &mut App) {
+/// SFTP: Set Profile: the switcher (the status bar item and the Remote Explorer's header open it too). The active
+/// profile is marked; the choice is remembered for the folder.
+pub fn set_profile(folder: &Entity<SftpFolder>, window: &mut Window, cx: &mut App) {
     let Some(config) = folder.read(cx).valid_config().cloned() else { return };
     let current = folder.read(cx).profile_name();
-    let items = config.profiles.iter().map(|(name, profile)| PickItem::new(name.clone(), name.clone()).description(profile.destination())).collect();
-    let mut options = QuickPickOptions::new("SFTP profile", items);
+    let items = config
+        .profiles
+        .iter()
+        .map(|(name, profile)| {
+            let label = if current.as_deref() == Some(name.as_str()) { format!("{name}  ✓ active") } else { name.clone() };
+            PickItem::new(label, name.clone()).description(profile.destination())
+        })
+        .collect();
+    let mut options = QuickPickOptions::new("Switch SFTP profile", items);
     options.selected = current;
     let folder = folder.clone();
     quick_pick(
         options,
         move |item, _, cx| {
             if let Some(item) = item {
-                folder.update(cx, |folder, cx| {
-                    folder.profile = Some(item.value.clone());
-                    folder.last = None;
-                    cx.emit(FolderEvent::ConfigChanged);
-                    cx.notify();
-                });
+                folder.update(cx, |folder, cx| folder.set_profile(&item.value, cx));
             }
         },
         window,

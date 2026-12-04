@@ -312,6 +312,15 @@ pub fn sftp_allow_destination(core: &Shared, root: &str, destination: &str) {
     core.store.allow_sftp_destination(root, destination);
 }
 
+/// The profile last chosen in folder `root` (SFTP: Set Profile), remembered across sessions.
+pub fn sftp_chosen_profile(core: &Shared, root: &str) -> Option<String> {
+    core.store.sftp_profile(root)
+}
+
+pub fn sftp_choose_profile(core: &Shared, root: &str, profile: &str) {
+    core.store.set_sftp_profile(root, profile);
+}
+
 fn ensure_allowed(core: &Shared, root: &str, profile: &Profile) -> AppResult<()> {
     if core.store.sftp_destination_allowed(root, &profile.destination()) {
         Ok(())

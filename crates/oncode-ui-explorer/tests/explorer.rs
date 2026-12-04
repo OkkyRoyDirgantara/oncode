@@ -1091,3 +1091,112 @@ async fn files_can_be_dropped_into_an_empty_project(cx: &mut TestAppContext) {
     f.wait_for_rows(cx, "copy shown", &project, |rows| rows == ["hello.txt"]).await;
     assert_eq!(std::fs::read_to_string(project.join("hello.txt")).unwrap(), "hello\n");
 }
+
+// ----- Copy, Cut and Paste -----
+
+/// A 2×1 picture encoded as `format`.
+fn picture(format: image::ImageFormat) -> Vec<u8> {
+    let pixels = image::RgbImage::from_fn(2, 1, |x, _| if x == 0 { image::Rgb([255, 0, 0]) } else { image::Rgb([0, 0, 255]) });
+    let mut bytes = Vec::new();
+    pixels.write_to(&mut std::io::Cursor::new(&mut bytes), format).unwrap();
+    bytes
+}
+
+fn copy_image(cx: &mut TestAppContext, format: gpui_kit::ImageFormat, bytes: Vec<u8>) {
+    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_image(&gpui_kit::Image { format, bytes, id: 1 }));
+}
+
+/// The names in `dir`, sorted.
+fn names_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    names
+}
+
+impl Fixture {
+    async fn wait_for_selected(&self, cx: &mut TestAppContext, path: &Path) {
+        let (explorer, path) = (self.explorer.clone(), text(path));
+        self.window.wait_until(cx, "selected in the tree", move |_, cx| explorer.read(cx).selected() == Some(path.as_str())).await;
+    }
+}
+
+#[gpui_kit::test]
+async fn a_pasted_screenshot_becomes_an_image_file_in_the_selected_folder(cx: &mut TestAppContext) {
+    let app = setup(cx);
+    let project = app.project(&[("src/a.ts", "a"), ("README.md", "# r\n")]);
+    let f = Fixture::open(&app, &project, cx).await;
+    f.focus_tree(cx);
+    f.select(cx, &project.join("src"));
+
+    // Ctrl+V in the tree writes it into the selected folder as `image.png` and selects it.
+    let png = picture(image::ImageFormat::Png);
+    copy_image(cx, gpui_kit::ImageFormat::Png, png.clone());
+    f.press(cx, "secondary-v");
+    let first = project.join("src/image.png");
+    f.window.wait_until(cx, "image written", |_, _| std::fs::read(&first).is_ok_and(|bytes| bytes == png)).await;
+    f.wait_for_selected(cx, &first).await;
+
+    // The next one gets a new name. A bitmap (Windows hands screenshots over as one) is stored as PNG.
+    copy_image(cx, gpui_kit::ImageFormat::Bmp, picture(image::ImageFormat::Bmp));
+    f.press(cx, "secondary-v");
+    let second = project.join("src/image-1.png");
+    f.window.wait_until(cx, "second image written", |_, _| second.is_file()).await;
+    let decoded = image::load_from_memory_with_format(&std::fs::read(&second).unwrap(), image::ImageFormat::Png).expect("a PNG file");
+    assert_eq!((decoded.width(), decoded.height()), (2, 1));
+
+    // Text pastes nothing.
+    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("hello".into()));
+    f.press(cx, "secondary-v");
+    f.settle(cx).await;
+    assert_eq!(names_in(&project.join("src")), ["a.ts", "image-1.png", "image.png"]);
+}
+
+#[gpui_kit::test]
+async fn files_are_copied_cut_and_pasted_as_in_vs_code(cx: &mut TestAppContext) {
+    let app = setup(cx);
+    let project = app.project(&[("docs/guide.md", "g"), ("src/a.ts", "a"), ("README.md", "# r\n")]);
+    let outside = app.project(&[("notes.txt", "n")]);
+    let f = Fixture::open(&app, &project, cx).await;
+    f.focus_tree(cx);
+
+    // Ctrl+C on a file puts its path on the clipboard; Ctrl+V on a folder copies it in.
+    f.select(cx, &project.join("README.md"));
+    f.press(cx, "secondary-c");
+    assert_eq!(cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text())), Some(text(&project.join("README.md"))));
+    f.select(cx, &project.join("docs"));
+    f.press(cx, "secondary-v");
+    let in_docs = project.join("docs/README.md");
+    f.window.wait_until(cx, "copied into docs", |_, _| std::fs::read_to_string(&in_docs).is_ok_and(|t| t == "# r\n")).await;
+    f.wait_for_selected(cx, &in_docs).await;
+
+    // Pasted into its own folder: a copy next to it.
+    f.select(cx, &project.join("README.md"));
+    f.press(cx, "secondary-v");
+    let copy = project.join("README copy.md");
+    f.window.wait_until(cx, "copy next to it", |_, _| copy.is_file()).await;
+    assert!(project.join("README.md").is_file(), "the original stays");
+
+    // Cut (from the menu) and pasted on a folder: moved, once.
+    f.context_menu(cx, "explorer-row-README copy.md", "Cut");
+    assert!(cx.update(|cx| cx.global::<oncode_ui_explorer::paste::ExplorerClipboard>().is_cut(&text(&copy))), "drawn faded until pasted");
+    f.context_menu(cx, "explorer-row-src", "Paste");
+    let moved = project.join("src/README copy.md");
+    f.window.wait_until(cx, "moved into src", |_, _| moved.is_file() && !copy.exists()).await;
+    f.focus_tree(cx);
+    f.select(cx, &project.join("docs"));
+    f.press(cx, "secondary-v");
+    f.settle(cx).await;
+    assert_eq!(names_in(&project.join("docs")), ["README.md", "guide.md"], "a cut is pasted once");
+
+    // Files copied in a file manager: as a list (Windows, macOS) or as their paths in text (Linux). A taken name gets
+    // a free one.
+    let notes = outside.join("notes.txt");
+    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text(&notes)));
+    f.context_menu(cx, "explorer-tree", "Paste");
+    f.window.wait_until(cx, "copied from the file manager", |_, _| std::fs::read_to_string(project.join("notes.txt")).is_ok_and(|t| t == "n")).await;
+    let files = ExternalPaths(vec![notes.clone()].into());
+    cx.write_to_clipboard(gpui_kit::ClipboardItem { entries: vec![gpui_kit::ClipboardEntry::ExternalPaths(files)] });
+    f.context_menu(cx, "explorer-tree", "Paste");
+    f.window.wait_until(cx, "second copy", |_, _| project.join("notes copy.txt").is_file()).await;
+    assert!(notes.is_file(), "the originals stay");
+}

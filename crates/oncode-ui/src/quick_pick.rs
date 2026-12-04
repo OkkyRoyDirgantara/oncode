@@ -24,11 +24,29 @@ pub struct PickItem {
     pub value: String,
     /// A colored image in front of the label (an asset path, e.g. the file's language logo).
     pub image: Option<SharedString>,
+    /// Picking it puts this text in the box instead of closing (Quick Open's `?` help: `>` for commands, …).
+    pub query: Option<String>,
 }
 
 impl PickItem {
     pub fn new(label: impl Into<SharedString>, value: impl Into<String>) -> Self {
-        Self { label: label.into(), description: None, hint: None, value: value.into(), image: None }
+        Self { label: label.into(), description: None, hint: None, value: value.into(), image: None, query: None }
+    }
+
+    /// A line of information in the list that cannot be picked (e.g. "Type a line number…").
+    pub fn message(label: impl Into<SharedString>) -> Self {
+        Self::new(label, "")
+    }
+
+    /// Picking it puts `text` in the box instead of closing the quick pick.
+    pub fn query(mut self, text: impl Into<String>) -> Self {
+        self.query = Some(text.into());
+        self
+    }
+
+    /// Whether picking it does something: an item with an empty value is a message.
+    fn pickable(&self) -> bool {
+        self.query.is_some() || !self.value.is_empty()
     }
 
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
@@ -47,11 +65,42 @@ impl PickItem {
     }
 }
 
-/// The source of choices: a fixed list filtered in place, or an asynchronous search.
+/// The source of choices: a fixed list filtered in place, or an asynchronous search (one that needs the window,
+/// e.g. to ask the language server for the file's symbols, or not).
 #[derive(Clone)]
 pub enum PickSource {
     Static(Rc<Vec<PickItem>>),
     Async(Rc<dyn Fn(String, &mut App) -> Task<Vec<PickItem>>>),
+    AsyncInWindow(Rc<dyn Fn(String, &mut Window, &mut App) -> Task<Vec<PickItem>>>),
+}
+
+/// What receives a quick pick's choice: the item, or `None` when it was closed without one.
+pub type OnPick = Rc<dyn Fn(Option<PickItem>, &mut Window, &mut App)>;
+
+/// One mode of a quick pick with modes (Quick Open), chosen by what the typed text starts with, as in VS Code:
+/// `>` commands, `@` symbols in the file, and so on. The mode gets the text after its prefix.
+#[derive(Clone)]
+pub struct PickMode {
+    /// What the typed text starts with; `""` for the mode used when no other prefix matches.
+    pub prefix: &'static str,
+    /// Builds the mode the first time it is entered: its choices and what picking one does.
+    pub build: Rc<dyn Fn(&mut Window, &mut App) -> (QuickPickOptions, OnPick)>,
+}
+
+impl PickMode {
+    pub fn new(prefix: &'static str, build: impl Fn(&mut Window, &mut App) -> (QuickPickOptions, OnPick) + 'static) -> Self {
+        Self { prefix, build: Rc::new(build) }
+    }
+}
+
+/// The mode for `text`: the one with the longest prefix it starts with, else the one without a prefix.
+pub fn mode_for(modes: &[PickMode], text: &str) -> usize {
+    modes
+        .iter()
+        .enumerate()
+        .filter(|(_, mode)| text.starts_with(mode.prefix))
+        .max_by_key(|(_, mode)| mode.prefix.len())
+        .map_or(0, |(index, _)| index)
 }
 
 pub struct QuickPickOptions {
@@ -73,6 +122,10 @@ impl QuickPickOptions {
 
     pub fn with_search(placeholder: impl Into<SharedString>, search: impl Fn(String, &mut App) -> Task<Vec<PickItem>> + 'static) -> Self {
         Self::from_source(placeholder, PickSource::Async(Rc::new(search)))
+    }
+
+    pub fn with_window_search(placeholder: impl Into<SharedString>, search: impl Fn(String, &mut Window, &mut App) -> Task<Vec<PickItem>> + 'static) -> Self {
+        Self::from_source(placeholder, PickSource::AsyncInWindow(Rc::new(search)))
     }
 
     fn from_source(placeholder: impl Into<SharedString>, source: PickSource) -> Self {
@@ -167,9 +220,18 @@ pub struct QuickPick {
     /// Enter was pressed while a search is running: pick as soon as the result of the latest query arrives.
     confirm_pending: bool,
     scroll: ScrollHandle,
-    on_pick: Rc<dyn Fn(Option<PickItem>, &mut Window, &mut App)>,
+    on_pick: OnPick,
     /// The value last passed to `on_highlight`, so it is only called when the highlight moves.
     highlighted: Option<String>,
+    /// The item to highlight once the choices are listed (the `selected` option).
+    want_selected: Option<String>,
+    /// With modes: all of them and the one in use. A mode left keeps its built state here until it is used again.
+    modes: Vec<PickMode>,
+    mode: usize,
+    parked: Vec<Option<(QuickPickOptions, OnPick)>>,
+    /// The modes used since the quick pick opened, in order: when one picks or the quick pick closes, the others
+    /// are told nothing was picked (so a preview they showed is undone).
+    entered: Vec<usize>,
     /// Set once `new` has moved to the `selected` option; until then refreshes do not highlight.
     ready: bool,
     done: bool,
@@ -179,8 +241,24 @@ pub struct QuickPick {
 }
 
 impl QuickPick {
-    fn new(options: QuickPickOptions, on_pick: Rc<dyn Fn(Option<PickItem>, &mut Window, &mut App)>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(options: QuickPickOptions, on_pick: OnPick, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with_modes(options, on_pick, Vec::new(), "", window, cx)
+    }
+
+    /// A quick pick with `modes` (none for a plain one, which uses `options`) that opens with `text` typed.
+    fn with_modes(options: QuickPickOptions, on_pick: OnPick, modes: Vec<PickMode>, text: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (mode, (options, on_pick)) = if modes.is_empty() {
+            (0, (options, on_pick))
+        } else {
+            let mode = mode_for(&modes, text);
+            (mode, (modes[mode].build)(window, cx))
+        };
+        let want_selected = options.selected.clone();
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(options.placeholder.clone()));
+        if !text.is_empty() {
+            // The caret goes after the text, so typing continues the query (e.g. after `>`).
+            input.update(cx, |input, cx| input.set_value(text.to_string(), window, cx));
+        }
         let subscription = cx.subscribe_in(&input, window, |this: &mut Self, _, event: &InputEvent, window, cx| match event {
             InputEvent::Change => this.refresh(window, cx),
             InputEvent::PressEnter { .. } => this.confirm(window, cx),
@@ -194,6 +272,11 @@ impl QuickPick {
             loading: false,
             confirm_pending: false,
             scroll: ScrollHandle::new(),
+            want_selected,
+            parked: modes.iter().map(|_| None).collect(),
+            entered: if modes.is_empty() { Vec::new() } else { vec![mode] },
+            modes,
+            mode,
             on_pick,
             highlighted: None,
             ready: false,
@@ -203,10 +286,6 @@ impl QuickPick {
             _subscriptions: vec![subscription],
         };
         this.refresh(window, cx);
-        if let Some(index) = this.options.selected.as_ref().and_then(|value| this.items.iter().position(|item| &item.value == value)) {
-            this.selected = index;
-            this.scroll.scroll_to_item(index);
-        }
         this.ready = true;
         this.highlight(window, cx);
         this
@@ -238,20 +317,60 @@ impl QuickPick {
         items
     }
 
+    /// Lists the choices again: `items` in place of the old ones, the `selected` option highlighted if it is there.
+    fn show_items(&mut self, items: Vec<PickItem>) {
+        self.items = items;
+        self.selected = self.want_selected.take().and_then(|value| self.items.iter().position(|item| item.value == value)).unwrap_or(0);
+        if self.selected > 0 {
+            self.scroll.scroll_to_item(self.selected);
+        }
+    }
+
+    /// Uses mode `mode` from now on, building it the first time.
+    fn switch_mode(&mut self, mode: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let (options, on_pick) = match self.parked[mode].take() {
+            Some(built) => built,
+            None => (self.modes[mode].build.clone())(window, cx),
+        };
+        let left = (std::mem::replace(&mut self.options, options), std::mem::replace(&mut self.on_pick, on_pick));
+        self.parked[self.mode] = Some(left);
+        self.mode = mode;
+        if !self.entered.contains(&mode) {
+            self.entered.push(mode);
+        }
+        self.want_selected = self.options.selected.clone();
+        self.highlighted = None;
+        self.confirm_pending = false;
+        let placeholder = self.options.placeholder.clone();
+        self.input.update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
+    }
+
     fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let query = self.input.read(cx).value().to_string();
+        let mut query = self.input.read(cx).value().to_string();
+        if !self.modes.is_empty() {
+            let mode = mode_for(&self.modes, &query);
+            if mode != self.mode {
+                self.switch_mode(mode, window, cx);
+            }
+            query = query[self.modes[self.mode].prefix.len()..].trim_start().to_string();
+        }
         self.revision += 1;
         let revision = self.revision;
-        match self.options.source.clone() {
+        let search = match self.options.source.clone() {
             PickSource::Static(all) => {
-                self.items = self.with_custom(filter_items(&all, &query, LIMIT), &query);
-                self.selected = 0;
+                let items = self.with_custom(filter_items(&all, &query, LIMIT), &query);
+                self.show_items(items);
                 self.loading = false;
                 self.highlight(window, cx);
+                None
             }
-            PickSource::Async(search) => {
+            PickSource::Async(search) => Some(search(query.clone(), cx)),
+            PickSource::AsyncInWindow(search) => Some(search(query.clone(), window, cx)),
+        };
+        match search {
+            None => {}
+            Some(task) => {
                 self.loading = true;
-                let task = search(query.clone(), cx);
                 let window_handle = window.window_handle();
                 self._search = cx.spawn(async move |this, cx| {
                     let items = task.await;
@@ -259,8 +378,8 @@ impl QuickPick {
                         if this.revision != revision {
                             return false;
                         }
-                        this.items = this.with_custom(items, &query);
-                        this.selected = 0;
+                        let items = this.with_custom(items, &query);
+                        this.show_items(items);
                         this.loading = false;
                         cx.notify();
                         std::mem::take(&mut this.confirm_pending)
@@ -309,9 +428,31 @@ impl QuickPick {
         if close_dialog {
             window.close_dialog(cx);
         }
-        let on_pick = self.on_pick.clone();
+        // The other modes used meanwhile hear first that nothing was picked in them (e.g. a symbol previewed in `@`
+        // is undone before the line picked in `:` is shown).
+        let mut handlers: Vec<OnPick> = self.entered.iter().filter(|mode| **mode != self.mode).filter_map(|mode| self.parked[*mode].as_ref().map(|(_, on_pick)| on_pick.clone())).collect();
+        handlers.push(self.on_pick.clone());
+        let last = handlers.len() - 1;
         // Runs after the dialog has closed, so the handler may open another dialog.
-        window.defer(cx, move |window, cx| on_pick(item, window, cx));
+        window.defer(cx, move |window, cx| {
+            for (index, on_pick) in handlers.into_iter().enumerate() {
+                on_pick(if index == last { item.clone() } else { None }, window, cx);
+            }
+        });
+    }
+
+    /// Picks `item`: it closes the quick pick, puts its text in the box (Quick Open's help), or, for a message,
+    /// does nothing.
+    fn pick(&mut self, item: PickItem, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = item.query {
+            self.input.update(cx, |input, cx| {
+                input.set_value(text, window, cx);
+                input.focus(window, cx);
+            });
+            self.refresh(window, cx);
+        } else if item.pickable() {
+            self.finish(Some(item), window, cx);
+        }
     }
 
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -321,9 +462,8 @@ impl QuickPick {
             self.confirm_pending = true;
             return;
         }
-        let item = self.items.get(self.selected).cloned();
-        if item.is_some() {
-            self.finish(item, window, cx);
+        if let Some(item) = self.items.get(self.selected).cloned() {
+            self.pick(item, window, cx);
         }
     }
 
@@ -385,7 +525,8 @@ impl Render for QuickPick {
                             .text_sm()
                             .when(selected, |el| el.bg(theme.list_active))
                             .when(!selected, |el| el.hover(|s| s.bg(theme.list_hover)))
-                            .on_click(cx.listener(move |this, _, window, cx| this.finish(Some(picked.clone()), window, cx)))
+                            .on_click(cx.listener(move |this, _, window, cx| this.pick(picked.clone(), window, cx)))
+                            .when(!item.pickable(), |el| el.text_color(theme.muted_foreground))
                             .when_some(item.image.clone(), |el, image| el.child(gpui_kit::img(image).size(gpui_kit::px(16.)).flex_none()))
                             .child(div().flex_none().child(item.label.clone()))
                             .when_some(item.description.clone(), |el, description| {
@@ -400,13 +541,29 @@ impl Render for QuickPick {
 
 /// Opens a quick pick. `on_pick` receives the choice, or `None` if canceled with Escape.
 pub fn quick_pick(options: QuickPickOptions, on_pick: impl Fn(Option<PickItem>, &mut Window, &mut App) + 'static, window: &mut Window, cx: &mut App) {
-    let on_pick: Rc<dyn Fn(Option<PickItem>, &mut Window, &mut App)> = Rc::new(on_pick);
+    let on_pick: OnPick = Rc::new(on_pick);
+    open_picker(window, cx, move |window, cx| QuickPick::new(options, on_pick, window, cx));
+}
+
+/// Opens a quick pick with modes (Quick Open), with `text` already typed: e.g. `>` for the commands. Typing another
+/// prefix switches the mode, as in VS Code.
+pub fn quick_pick_with_modes(modes: Vec<PickMode>, text: &str, window: &mut Window, cx: &mut App) {
+    if modes.is_empty() {
+        return;
+    }
+    let text = text.to_string();
+    let none: OnPick = Rc::new(|_, _, _| {});
+    let options = QuickPickOptions::new("", Vec::new());
+    open_picker(window, cx, move |window, cx| QuickPick::with_modes(options, none, modes, &text, window, cx));
+}
+
+fn open_picker(window: &mut Window, cx: &mut App, build: impl FnOnce(&mut Window, &mut Context<QuickPick>) -> QuickPick) {
     // Only one quick pick per window: close the open one first, as Escape would (its owner is told nothing was picked).
     let window_id = window.window_handle().window_id();
     if let Some(previous) = cx.default_global::<OpenPicks>().0.remove(&window_id).and_then(|open| open.upgrade()) {
         previous.update(cx, |previous, cx| previous.finish(None, window, cx));
     }
-    let picker = cx.new(|cx| QuickPick::new(options, on_pick, window, cx));
+    let picker = cx.new(|cx| build(window, cx));
     cx.default_global::<OpenPicks>().0.insert(window_id, picker.downgrade());
     let focus = picker.read(cx).input.clone();
     // Enter does not close the dialog through its built-in Confirm action: the quick pick closes it itself
@@ -462,6 +619,27 @@ mod tests {
         assert_eq!(labels(&filter_items(&all, "sta", 10))[0], "Git: Stage All");
         let all = items(&["src/commands/git.rs", "git.rs", "crates/oncode-git/src/graph.rs"]);
         assert_eq!(labels(&filter_items(&all, "git.rs", 10))[0], "git.rs");
+    }
+
+    #[test]
+    fn the_longest_matching_prefix_picks_the_mode() {
+        let mode = |prefix: &'static str| PickMode::new(prefix, |_, _| (QuickPickOptions::new("", Vec::new()), Rc::new(|_, _, _| {})));
+        let modes = [mode(""), mode(">"), mode("@"), mode(":"), mode("#"), mode("?"), mode("@:")];
+        let prefix = |text: &str| modes[mode_for(&modes, text)].prefix;
+        assert_eq!(prefix("main.rs"), "");
+        assert_eq!(prefix(""), "");
+        assert_eq!(prefix(">git commit"), ">");
+        assert_eq!(prefix("@render"), "@");
+        assert_eq!(prefix("@:"), "@:");
+        assert_eq!(prefix(":12"), ":");
+        assert_eq!(prefix("a>b"), "", "only at the start");
+    }
+
+    #[test]
+    fn messages_cannot_be_picked_and_help_items_fill_the_box() {
+        assert!(!PickItem::message("Type a line number").pickable());
+        assert!(PickItem::message("> Show and Run Commands").query(">").pickable());
+        assert!(PickItem::new("main.rs", "src/main.rs").pickable());
     }
 
     #[test]

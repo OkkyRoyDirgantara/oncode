@@ -400,6 +400,38 @@ pub async fn create_file(path: &Path) -> Result<()> {
     .await
 }
 
+/// Writes `bytes` to a new file `<stem>.<extension>` in the existing folder `dir`, or `<stem>-1.<extension>`,
+/// `<stem>-2.<extension>`, … when the name is taken (e.g. a pasted image: `image.png`, `image-1.png`). Never overwrites;
+/// returns the file's path.
+pub async fn write_new_file(dir: &Path, stem: &str, extension: &str, bytes: Vec<u8>) -> Result<PathBuf> {
+    let (dir, stem, extension) = (dir.to_path_buf(), stem.to_string(), extension.to_string());
+    blocking(move || {
+        if !fs::metadata(&dir).map_err(|e| WsError::io(&dir, e))?.is_dir() {
+            return Err(WsError::invalid_path(format!("Not a folder: {}", dir.display())));
+        }
+        for n in 0..10_000 {
+            let name = if n == 0 { format!("{stem}.{extension}") } else { format!("{stem}-{n}.{extension}") };
+            let path = dir.join(name);
+            // `create_new` picks the name and claims it in one step, so two pastes at once cannot both get it.
+            match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(mut file) => {
+                    use std::io::Write as _;
+                    if let Err(error) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
+                        drop(file);
+                        let _ = fs::remove_file(&path);
+                        return Err(WsError::io(&path, error));
+                    }
+                    return Ok(path);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(WsError::io(&path, error)),
+            }
+        }
+        Err(WsError::already_exists(&dir.join(format!("{stem}.{extension}"))))
+    })
+    .await
+}
+
 /// Creates a folder along with its parent folders. `AlreadyExists` if the path already exists.
 pub async fn create_dir(path: &Path) -> Result<()> {
     let path = path.to_path_buf();
@@ -443,6 +475,31 @@ pub async fn rename(from: &Path, to: &Path) -> Result<()> {
 ///
 /// Returns the paths of the copies, in the order of `sources`.
 pub async fn copy_into(sources: &[PathBuf], dest_dir: &Path) -> Result<Vec<PathBuf>> {
+    copy_into_with(sources, dest_dir, false).await
+}
+
+/// Like [`copy_into`], but a name that is taken gets a free one instead, as VS Code does when pasting:
+/// `notes copy.txt`, `notes copy 2.txt`, … (`src copy` for a folder). Used to paste copied files, including into the
+/// folder they come from.
+pub async fn copy_into_keeping_both(sources: &[PathBuf], dest_dir: &Path) -> Result<Vec<PathBuf>> {
+    copy_into_with(sources, dest_dir, true).await
+}
+
+/// The name of the `n`-th copy (from 1) of `name`: `notes copy.txt`, `notes copy 2.txt`; a folder or a name
+/// without an extension (`.env`, `Makefile`) gets the words at its end.
+pub fn copy_name(name: &str, is_dir: bool, n: usize) -> String {
+    let (stem, extension) = match name.rfind('.') {
+        Some(dot) if !is_dir && dot > 0 => name.split_at(dot),
+        _ => (name, ""),
+    };
+    if n <= 1 {
+        format!("{stem} copy{extension}")
+    } else {
+        format!("{stem} copy {n}{extension}")
+    }
+}
+
+async fn copy_into_with(sources: &[PathBuf], dest_dir: &Path, keep_both: bool) -> Result<Vec<PathBuf>> {
     let sources = sources.to_vec();
     let dest_dir = dest_dir.to_path_buf();
     blocking(move || {
@@ -464,9 +521,14 @@ pub async fn copy_into(sources: &[PathBuf], dest_dir: &Path) -> Result<Vec<PathB
             if meta.is_dir() && fs::canonicalize(source).is_ok_and(|real| dest_real.starts_with(&real)) {
                 return Err(WsError::invalid_path(format!("A folder cannot be copied into itself: {}", source.display())));
             }
-            let target = dest_dir.join(name);
-            if fs::symlink_metadata(&target).is_ok() || targets.contains(&target) {
-                return Err(WsError::already_exists(&target));
+            let taken = |target: &PathBuf| fs::symlink_metadata(target).is_ok() || targets.contains(target);
+            let mut target = dest_dir.join(name);
+            if taken(&target) {
+                if !keep_both {
+                    return Err(WsError::already_exists(&target));
+                }
+                let name = name.to_string_lossy();
+                target = (1..10_000).map(|n| dest_dir.join(copy_name(&name, meta.is_dir(), n))).find(|candidate| !taken(candidate)).ok_or_else(|| WsError::already_exists(&target))?;
             }
             targets.push(target);
         }
@@ -1027,6 +1089,45 @@ mod tests {
         let found = stat(&tmp.path().join("a")).await.unwrap().unwrap();
         assert_eq!(found.size, 5);
         assert!(found.mtime_ms > 1.0e12);
+    }
+
+    #[test]
+    fn copies_are_named_as_in_vs_code() {
+        assert_eq!(copy_name("notes.txt", false, 1), "notes copy.txt");
+        assert_eq!(copy_name("notes.txt", false, 2), "notes copy 2.txt");
+        assert_eq!(copy_name("archive.tar.gz", false, 1), "archive.tar copy.gz");
+        assert_eq!(copy_name(".env", false, 1), ".env copy");
+        assert_eq!(copy_name("v1.2", true, 3), "v1.2 copy 3");
+    }
+
+    #[tokio::test]
+    async fn pasted_copies_keep_both_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        write(&dir.join("src/notes.txt"), "a");
+        write(&dir.join("src/lib/mod.rs"), "m");
+        // Into the folder they come from: new names, twice.
+        let copied = copy_into_keeping_both(&[dir.join("src/notes.txt"), dir.join("src/lib")], &dir.join("src")).await.unwrap();
+        assert_eq!(copied, [dir.join("src/notes copy.txt"), dir.join("src/lib copy")]);
+        assert_eq!(fs::read_to_string(dir.join("src/lib copy/mod.rs")).unwrap(), "m");
+        let again = copy_into_keeping_both(&[dir.join("src/notes.txt")], &dir.join("src")).await.unwrap();
+        assert_eq!(again, [dir.join("src/notes copy 2.txt")]);
+        // Elsewhere the name is kept when it is free; a plain copy still refuses a taken name.
+        assert_eq!(copy_into_keeping_both(&[dir.join("src/notes.txt")], dir).await.unwrap(), [dir.join("notes.txt")]);
+        assert_eq!(copy_into(&[dir.join("src/notes.txt")], dir).await.unwrap_err().code, WsErrorCode::AlreadyExists);
+    }
+
+    #[tokio::test]
+    async fn write_new_file_picks_a_free_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        write(&dir.join("image.png"), "old");
+        write(&dir.join("image-1.png"), "old");
+        let path = write_new_file(dir, "image", "png", b"new".to_vec()).await.unwrap();
+        assert_eq!(path, dir.join("image-2.png"));
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert_eq!(fs::read(dir.join("image.png")).unwrap(), b"old", "nothing is overwritten");
+        assert!(write_new_file(&dir.join("missing"), "image", "png", vec![]).await.is_err(), "the folder must exist");
     }
 
     #[tokio::test]

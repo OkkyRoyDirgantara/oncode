@@ -311,7 +311,7 @@ async fn title_bar_search_box_opens_go_to_file(cx: &mut TestAppContext) {
     cx.run_until_parked();
     window.update(cx, |window, cx| {
         window.render_frame(cx);
-        assert!(window.try_find_by_label("Go to file").is_some(), "Go to File is open");
+        assert!(window.try_find_by_label(oncode_ui::quick_access::FILE_PLACEHOLDER).is_some(), "Go to File is open");
     });
 }
 
@@ -455,4 +455,88 @@ async fn saving_settings_json_in_the_editor_applies_it(cx: &mut TestAppContext) 
     assert!(window.run_command(cx, "file.save"));
     window.wait_until(cx, "settings reloaded", |_, _| app.core.user_settings().editor.font_size == 21).await;
     window.wait_until(cx, "window follows", |_, cx| workbench.read(cx).settings().editor.font_size == 21).await;
+}
+
+/// Types `text` into the open quick pick and presses Enter; the pick waits for a search still running.
+fn type_and_enter(window: &oncode_ui::testing::TestWindow, cx: &mut TestAppContext, keys: &[&str], text: &str) {
+    cx.run_until_parked();
+    window.update(cx, |window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("quick-pick-input").is_some(), "Quick Open is open");
+        for key in keys {
+            window.press(key, cx);
+        }
+        if !text.is_empty() {
+            window.input(text, cx);
+        }
+    });
+    cx.run_until_parked();
+    window.update(cx, |window, cx| {
+        window.render_frame(cx);
+        window.press("enter", cx);
+    });
+    cx.run_until_parked();
+}
+
+/// Quick Open as in VS Code: what is typed first picks the mode (files, `>` commands, `:` a line, `?` help), and
+/// the shortcuts open it with their prefix typed.
+#[gpui_kit::test]
+async fn quick_open_switches_mode_by_what_is_typed_first(cx: &mut TestAppContext) {
+    let app = TestApp::new(cx);
+    let lines: String = (1..=20).map(|n| format!("line {n}\n")).collect();
+    let project = app.project(&[("a.txt", lines.as_str()), ("b.txt", "b\n")]);
+    let window = app.open(Some(&project), cx).await;
+    let workbench = window.workbench(cx);
+    let cursor_line = |cx: &mut TestAppContext| cx.update(|cx| active_file(workbench.read(cx), cx).map(|(view, _, _)| view.read(cx).cursor_info(cx).0));
+    let open_at = |name: &'static str, line: Option<u32>| {
+        let workbench = workbench.clone();
+        move |_: &gpui_kit::Entity<oncode_ui::shell::Shell>, cx: &gpui_kit::App| {
+            active_file(workbench.read(cx), cx).is_some_and(|(view, buffer, _)| buffer.read(cx).path().ends_with(name) && buffer.read(cx).is_ready() && line.is_none_or(|line| view.read(cx).cursor_info(cx).0 == line))
+        }
+    };
+
+    // A file name with `:line` opens it at that line.
+    assert!(window.run_command(cx, "workbench.quickOpen"));
+    type_and_enter(&window, cx, &[], "a.txt:7");
+    window.wait_until(cx, "a.txt open at line 7", open_at("a.txt", Some(7))).await;
+
+    // `:` in the same box goes to a line of the active file; Mod+G opens it with `:` typed.
+    assert!(window.run_command(cx, "workbench.quickOpen"));
+    type_and_enter(&window, cx, &[], ":12");
+    assert_eq!(cursor_line(cx), Some(12));
+    assert!(window.run_command(cx, "editor.gotoLine"));
+    type_and_enter(&window, cx, &[], "3");
+    assert_eq!(cursor_line(cx), Some(3));
+    // Escape returns to where the cursor was, whatever was shown meanwhile.
+    assert!(window.run_command(cx, "editor.gotoLine"));
+    cx.run_until_parked();
+    window.update(cx, |window, cx| {
+        window.render_frame(cx);
+        window.input("18", cx);
+    });
+    cx.run_until_parked();
+    window.update(cx, |window, cx| window.press("escape", cx));
+    cx.run_until_parked();
+    assert_eq!(cursor_line(cx), Some(3));
+
+    // The command palette is the same box with `>` typed: deleting it goes back to the files.
+    assert!(window.run_command(cx, "workbench.commandPalette"));
+    type_and_enter(&window, cx, &["backspace"], "b.txt");
+    window.wait_until(cx, "b.txt open", open_at("b.txt", None)).await;
+
+    // `?` lists the modes (Go to File first, then `>`); picking one types its prefix and keeps the box open.
+    assert!(window.run_command(cx, "workbench.quickOpen"));
+    cx.run_until_parked();
+    window.update(cx, |window, cx| {
+        window.render_frame(cx);
+        window.input("?", cx);
+    });
+    cx.run_until_parked();
+    window.update(cx, |window, cx| {
+        window.render_frame(cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    });
+    type_and_enter(&window, cx, &[], "close all editors");
+    assert!(tab_titles(&workbench, cx).is_empty(), "the command picked after `>` ran");
 }

@@ -141,7 +141,7 @@ impl SyncView {
             // Uploads go to the server only once the user allowed that destination.
             if items.iter().any(|item| item.action == Action::Upload || (item.action == Action::Delete && direction == Direction::LocalToRemote)) {
                 let Some(folder) = folder else { return };
-                if !crate::actions::ensure_destination(&folder, cx).await {
+                if !crate::actions::ensure_destination(&folder, None, cx).await {
                     return;
                 }
             }

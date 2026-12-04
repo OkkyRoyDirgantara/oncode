@@ -24,13 +24,11 @@ pub fn active_path(window: &Window, cx: &App) -> Option<String> {
     oncode_ui::editor::active_file(workbench.read(cx), cx).map(|(_, buffer, _)| buffer.read(cx).path().to_string())
 }
 
-/// Whether files of this folder may go to the profile's destination; asks once per destination. A folder
-/// from someone else could name a server of theirs in its `sftp.json`, so trusting the folder is not enough.
-pub async fn ensure_destination(folder: &Entity<SftpFolder>, cx: &mut AsyncWindowContext) -> bool {
-    let Ok((core, root, profile)) = cx.update(|_, cx| {
-        let folder = folder.read(cx);
-        (folder.env.core.clone(), folder.root.clone(), folder.profile.clone())
-    }) else {
+/// Whether files of this folder may go to the destination of `profile` (the active one when `None`); asks once
+/// per destination. A folder from someone else could name a server of theirs in its `sftp.json`, so trusting the
+/// folder is not enough.
+pub async fn ensure_destination(folder: &Entity<SftpFolder>, profile: Option<&str>, cx: &mut AsyncWindowContext) -> bool {
+    let Ok((core, root, profile)) = cx.update(|_, cx| context(folder, profile, cx)) else {
         return false;
     };
     let (destination, allowed) = match sftp_api::sftp_destination(&core, &root, profile.as_deref()) {
@@ -60,9 +58,10 @@ pub async fn ensure_destination(folder: &Entity<SftpFolder>, cx: &mut AsyncWindo
     }
 }
 
-fn context(folder: &Entity<SftpFolder>, cx: &App) -> (oncode_core::Shared, String, Option<String>) {
+/// The core, the folder, and the profile to use: `profile` (a Remote Explorer row's), or the active one.
+fn context(folder: &Entity<SftpFolder>, profile: Option<&str>, cx: &App) -> (oncode_core::Shared, String, Option<String>) {
     let folder = folder.read(cx);
-    (folder.env.core.clone(), folder.root.clone(), folder.profile.clone())
+    (folder.env.core.clone(), folder.root.clone(), profile.map(String::from).or_else(|| folder.profile.clone()))
 }
 
 /// Uploads one file. `on_save` is the automatic upload after a save: ignored files are passed over quietly.
@@ -70,7 +69,7 @@ pub fn upload_file(folder: &Entity<SftpFolder>, path: String, on_save: bool, win
     let folder = folder.clone();
     window
         .spawn(cx, async move |cx| {
-            if !ensure_destination(&folder, cx).await {
+            if !ensure_destination(&folder, None, cx).await {
                 return;
             }
             upload_with_check(&folder, path, false, on_save, cx).await;
@@ -82,7 +81,7 @@ async fn upload_with_check(folder: &Entity<SftpFolder>, path: String, overwrite:
     let name = file_name(&path);
     let Ok(task) = cx.update(|_, cx| {
         folder.update(cx, |folder, cx| folder.set_last(Some(LastResult::Running(name.clone())), cx));
-        let (core, root, profile) = context(folder, cx);
+        let (core, root, profile) = context(folder, None, cx);
         let path = path.clone();
         spawn_core(cx, async move { sftp_api::sftp_upload_file(&core, root, profile, path, overwrite).await })
     }) else {
@@ -124,7 +123,7 @@ fn ask_about_changed_file(folder: &Entity<SftpFolder>, path: String, on_save: bo
         .spawn(cx, async move |cx| match choice.await {
             Some("overwrite") => upload_with_check(&folder, path, true, on_save, cx).await,
             Some("compare") => {
-                let _ = cx.update(|window, cx| diff_with_remote(&folder, path, window, cx));
+                let _ = cx.update(|window, cx| diff_with_remote(&folder, path, None, window, cx));
             }
             _ => {}
         })
@@ -184,12 +183,12 @@ pub fn upload_paths(folder: &Entity<SftpFolder>, paths: Vec<String>, window: &mu
     let folder = folder.clone();
     window
         .spawn(cx, async move |cx| {
-            if !ensure_destination(&folder, cx).await {
+            if !ensure_destination(&folder, None, cx).await {
                 return;
             }
             let Ok(task) = cx.update(|_, cx| {
                 let operation = new_operation(&folder, cx);
-                let (core, root, profile) = context(&folder, cx);
+                let (core, root, profile) = context(&folder, None, cx);
                 spawn_core(cx, async move { sftp_api::sftp_upload_paths(&core, root, profile, paths, false, Some(operation)).await })
             }) else {
                 return;
@@ -223,7 +222,7 @@ async fn finish_upload(folder: &Entity<SftpFolder>, result: Result<TransferSumma
         return;
     }
     let Ok(task) = cx.update(|_, cx| {
-        let (core, root, profile) = context(folder, cx);
+        let (core, root, profile) = context(folder, None, cx);
         let base = folder.read(cx).active_profile().map(|(_, p)| p.local_prefix()).unwrap_or_default();
         let paths: Vec<String> = summary.remote_changed.iter().map(|relative| if base.is_empty() { Path::new(&root).join(relative) } else { Path::new(&root).join(&base).join(relative) }.to_string_lossy().into_owned()).collect();
         spawn_core(cx, async move { sftp_api::sftp_upload_paths(&core, root, profile, paths, true, None).await })
@@ -238,9 +237,9 @@ async fn finish_upload(folder: &Entity<SftpFolder>, result: Result<TransferSumma
 }
 
 /// Downloads files and folders (absolute local paths).
-pub fn download_paths(folder: &Entity<SftpFolder>, paths: Vec<String>, window: &mut Window, cx: &mut App) {
+pub fn download_paths(folder: &Entity<SftpFolder>, paths: Vec<String>, profile: Option<&str>, window: &mut Window, cx: &mut App) {
     let operation = new_operation(folder, cx);
-    let (core, root, profile) = context(folder, cx);
+    let (core, root, profile) = context(folder, profile, cx);
     let task = spawn_core(cx, async move { sftp_api::sftp_download_paths(&core, root, profile, paths, Some(operation)).await });
     window
         .spawn(cx, async move |cx| {
@@ -254,9 +253,9 @@ pub fn download_paths(folder: &Entity<SftpFolder>, paths: Vec<String>, window: &
 }
 
 /// Opens a diff of the server's copy (left) and the local file (right).
-pub fn diff_with_remote(folder: &Entity<SftpFolder>, path: String, window: &mut Window, cx: &mut App) {
-    let (core, root, profile) = context(folder, cx);
-    let label = folder.read(cx).profile_name().unwrap_or_else(|| "server".into());
+pub fn diff_with_remote(folder: &Entity<SftpFolder>, path: String, profile: Option<&str>, window: &mut Window, cx: &mut App) {
+    let (core, root, profile) = context(folder, profile, cx);
+    let label = profile.clone().or_else(|| folder.read(cx).profile_name()).unwrap_or_else(|| "server".into());
     let request_root = root.clone();
     let local = path.clone();
     let task = spawn_core(cx, async move { sftp_api::sftp_remote_copy(&core, root, profile, path).await });
@@ -331,13 +330,13 @@ pub fn upload_changed_files(folder: &Entity<SftpFolder>, window: &mut Window, cx
                 Some("delete") => true,
                 _ => return,
             };
-            if !ensure_destination(&folder, cx).await {
+            if !ensure_destination(&folder, None, cx).await {
                 return;
             }
             if delete {
                 for path in &deleted {
                     let Ok(task) = cx.update(|_, cx| {
-                        let (core, root, profile) = context(&folder, cx);
+                        let (core, root, profile) = context(&folder, None, cx);
                         let relative = folder.read(cx).active_profile().and_then(|(_, p)| sftp_api::relative_in_mapping(&root, &p, path));
                         spawn_core(cx, async move {
                             match relative {
@@ -360,7 +359,7 @@ pub fn upload_changed_files(folder: &Entity<SftpFolder>, window: &mut Window, cx
             }
             let Ok(task) = cx.update(|_, cx| {
                 let operation = new_operation(&folder, cx);
-                let (core, root, profile) = context(&folder, cx);
+                let (core, root, profile) = context(&folder, None, cx);
                 spawn_core(cx, async move { sftp_api::sftp_upload_paths(&core, root, profile, changed, false, Some(operation)).await })
             }) else {
                 return;
@@ -372,8 +371,8 @@ pub fn upload_changed_files(folder: &Entity<SftpFolder>, window: &mut Window, cx
 }
 
 /// Open SSH in Terminal: the user's own ssh, in the mapped folder on the server.
-pub fn open_ssh_terminal(folder: &Entity<SftpFolder>, window: &mut Window, cx: &mut App) {
-    let (core, root, profile) = context(folder, cx);
+pub fn open_ssh_terminal(folder: &Entity<SftpFolder>, profile: Option<&str>, window: &mut Window, cx: &mut App) {
+    let (core, root, profile) = context(folder, profile, cx);
     match sftp_api::sftp_terminal_command(&core, &root, profile.as_deref()) {
         Ok((program, args, title)) => oncode_ui::execute("terminal.runProgram", serde_json::json!({ "title": title, "program": program, "args": args }), window, cx),
         Err(error) => overlay::show_error(&error, window, cx),
@@ -382,7 +381,7 @@ pub fn open_ssh_terminal(folder: &Entity<SftpFolder>, window: &mut Window, cx: &
 
 /// SFTP: Test Connection.
 pub fn test_connection(folder: &Entity<SftpFolder>, window: &mut Window, cx: &mut App) {
-    let (core, root, profile) = context(folder, cx);
+    let (core, root, profile) = context(folder, None, cx);
     let (destination, configured) = folder.read(cx).active_profile().map(|(_, p)| (p.destination(), p.remote_path)).unwrap_or_default();
     let task = spawn_core(cx, async move { sftp_api::sftp_test_connection(&core, root, profile).await });
     window
@@ -400,7 +399,7 @@ pub fn test_connection(folder: &Entity<SftpFolder>, window: &mut Window, cx: &mu
 
 /// SFTP: Configure: writes the template if needed and opens it.
 pub fn configure(folder: &Entity<SftpFolder>, window: &mut Window, cx: &mut App) {
-    let (core, root, _) = context(folder, cx);
+    let (core, root, _) = context(folder, None, cx);
     match sftp_api::sftp_configure(&core, &root) {
         Ok(path) => {
             folder.update(cx, |folder, cx| folder.reload(cx));
@@ -413,8 +412,8 @@ pub fn configure(folder: &Entity<SftpFolder>, window: &mut Window, cx: &mut App)
 }
 
 /// Opens a file from the server: downloaded to its place in the mapped folder, then opened.
-pub fn open_remote_file(folder: &Entity<SftpFolder>, local: String, window: &mut Window, cx: &mut App) {
-    let (core, root, profile) = context(folder, cx);
+pub fn open_remote_file(folder: &Entity<SftpFolder>, local: String, profile: Option<&str>, window: &mut Window, cx: &mut App) {
+    let (core, root, profile) = context(folder, profile, cx);
     let path = local.clone();
     let task = spawn_core(cx, async move { sftp_api::sftp_download_paths(&core, root, profile, vec![path], None).await });
     window

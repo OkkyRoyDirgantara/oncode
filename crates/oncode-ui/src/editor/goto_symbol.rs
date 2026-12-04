@@ -14,7 +14,7 @@ use oncode_core::api::symbols as symbols_api;
 use super::buffer::Buffer;
 use super::language::language_for_path;
 use super::{open_file, FileView, OpenFile, Reveal};
-use crate::quick_pick::{quick_pick, PickItem, QuickPickOptions};
+use crate::quick_pick::{filter_items, quick_pick, OnPick, PickItem, QuickPickOptions};
 use crate::workbench::Workbench;
 use crate::{overlay, spawn_core};
 
@@ -137,45 +137,45 @@ fn decode(value: &str) -> Option<Reveal> {
     Some(Reveal { line: line.parse().ok()?, column: column.parse().ok()?, length: None })
 }
 
-/// Go to Symbol in Editor: lists the file's symbols; moving through the list shows each one in the
-/// editor, Enter goes there, and Escape returns to where the cursor was.
-pub(crate) fn goto_symbol_in_editor(view: Entity<FileView>, buffer: Entity<Buffer>, state: Entity<EditorState>, window: &mut Window, cx: &mut App) {
-    goto_symbol_in_editor_selecting(view, buffer, state, None, window, cx);
-}
-
 /// Go to Symbol in Editor with the symbol starting at `selected` (line, column) highlighted, e.g. after a
 /// click on it in the breadcrumbs.
 pub(crate) fn goto_symbol_in_editor_selecting(view: Entity<FileView>, buffer: Entity<Buffer>, state: Entity<EditorState>, selected: Option<(u32, u32)>, window: &mut Window, cx: &mut App) {
-    let providers: Vec<DocumentSymbolProvider> = cx.try_global::<SymbolProviders>().map(|p| p.document.clone()).unwrap_or_default();
+    let symbols = editor_symbols(buffer, state.clone(), window, cx);
     window
         .spawn(cx, async move |cx| {
-            let mut found = None;
-            for provider in providers {
-                let Ok(Some(task)) = cx.update(|window, cx| provider(&buffer, window, cx)) else { continue };
-                if let Some(items) = task.await.filter(|items| !items.is_empty()) {
-                    found = Some(items);
-                    break;
-                }
-            }
-            let _ = cx.update(|window, cx| {
-                let approximate = found.is_none();
-                let items = found.unwrap_or_else(|| {
-                    let path = buffer.read(cx).path().to_string();
-                    text_outline(&path, &state.read(cx).text().to_string())
-                });
-                show_editor_symbols(view, state, items, approximate, selected, window, cx);
-            });
+            let (items, approximate) = symbols.await;
+            let _ = cx.update(|window, cx| show_editor_symbols(view, state, items, approximate, selected, window, cx));
         })
         .detach();
 }
 
-fn show_editor_symbols(view: Entity<FileView>, state: Entity<EditorState>, items: Vec<SymbolItem>, approximate: bool, selected: Option<(u32, u32)>, window: &mut Window, cx: &mut App) {
-    if items.is_empty() {
-        overlay::toast_info("No symbols found in this file.", window, cx);
-        return;
-    }
-    let original = state.read(cx).selected_range();
-    let picks = items
+/// The symbols of a file: from the first provider (language server) that has some, otherwise found by the text's
+/// patterns (`true`: approximate).
+fn editor_symbols(buffer: Entity<Buffer>, state: Entity<EditorState>, window: &mut Window, cx: &mut App) -> Task<(Vec<SymbolItem>, bool)> {
+    let providers: Vec<DocumentSymbolProvider> = cx.try_global::<SymbolProviders>().map(|p| p.document.clone()).unwrap_or_default();
+    window.spawn(cx, async move |cx| {
+        let mut found = None;
+        for provider in providers {
+            let Ok(Some(task)) = cx.update(|window, cx| provider(&buffer, window, cx)) else { continue };
+            if let Some(items) = task.await.filter(|items| !items.is_empty()) {
+                found = Some(items);
+                break;
+            }
+        }
+        cx.update(|_, cx| match found {
+            Some(items) => (items, false),
+            None => {
+                let path = buffer.read(cx).path().to_string();
+                (text_outline(&path, &state.read(cx).text().to_string()), true)
+            }
+        })
+        .unwrap_or_default()
+    })
+}
+
+/// The list items of a file's symbols, indented by depth; their value is the position.
+fn symbol_picks(items: &[SymbolItem], approximate: bool) -> Vec<PickItem> {
+    items
         .iter()
         .map(|item| {
             let label = format!("{}{}", "  ".repeat(item.depth.min(8)), item.name);
@@ -186,7 +186,56 @@ fn show_editor_symbols(view: Entity<FileView>, state: Entity<EditorState>, items
             };
             PickItem::new(label, encode(item.line, item.column)).description(description).hint(format!("{}", item.line))
         })
-        .collect();
+        .collect()
+}
+
+/// Quick Open's `@`: the active file's symbols, filtered by what follows `@`. The highlighted one is shown in the
+/// editor, picking goes there, and closing without a pick returns to where the cursor was.
+pub(crate) fn symbol_mode(window: &mut Window, cx: &mut App) -> (QuickPickOptions, OnPick) {
+    let active = Workbench::for_window(window, cx).and_then(|workbench| super::active_text_file(workbench.read(cx), cx));
+    let Some((view, buffer, state)) = active else { return crate::quick_access::message_mode("To go to a symbol, first open a text file.") };
+    let original = state.read(cx).selected_range();
+    // Read once, on the first search; the following ones filter the same list.
+    let found: Rc<std::cell::RefCell<Option<Rc<Vec<PickItem>>>>> = Rc::default();
+    let search = move |query: String, window: &mut Window, cx: &mut App| -> Task<Vec<PickItem>> {
+        if let Some(items) = found.borrow().clone() {
+            return Task::ready(filter_items(&items, &query, SYMBOL_LIMIT));
+        }
+        let symbols = editor_symbols(buffer.clone(), state.clone(), window, cx);
+        let found = found.clone();
+        cx.spawn(async move |_| {
+            let (items, approximate) = symbols.await;
+            let items = Rc::new(symbol_picks(&items, approximate));
+            *found.borrow_mut() = Some(items.clone());
+            filter_items(&items, &query, SYMBOL_LIMIT)
+        })
+    };
+    let preview = view.downgrade();
+    let options = QuickPickOptions::with_window_search("Go to symbol in editor", search).empty_text("No symbols found in this file").on_highlight(move |item, window, cx| {
+        if let Some(reveal) = decode(&item.value) {
+            let _ = preview.update(cx, |view, cx| view.preview_reveal(&reveal, window, cx));
+        }
+    });
+    let target = view.downgrade();
+    let on_pick: OnPick = Rc::new(move |item, window, cx| {
+        let _ = target.update(cx, |view, cx| match item.as_ref().and_then(|item| decode(&item.value)) {
+            Some(reveal) => view.reveal(&reveal, window, cx),
+            None => view.restore_selection(original.clone(), window, cx),
+        });
+    });
+    (options, on_pick)
+}
+
+/// Most symbols of a file the `@` list shows.
+const SYMBOL_LIMIT: usize = 2000;
+
+fn show_editor_symbols(view: Entity<FileView>, state: Entity<EditorState>, items: Vec<SymbolItem>, approximate: bool, selected: Option<(u32, u32)>, window: &mut Window, cx: &mut App) {
+    if items.is_empty() {
+        overlay::toast_info("No symbols found in this file.", window, cx);
+        return;
+    }
+    let original = state.read(cx).selected_range();
+    let picks = symbol_picks(&items, approximate);
     let preview = view.downgrade();
     let mut options = QuickPickOptions::new("Go to symbol in editor", picks);
     options.selected = selected.map(|(line, column)| encode(line, column));
@@ -212,8 +261,11 @@ fn show_editor_symbols(view: Entity<FileView>, state: Entity<EditorState>, items
 /// Most symbols the workspace list shows.
 const WORKSPACE_LIMIT: usize = 200;
 
-/// Go to Symbol in Workspace: searches symbols across the project as you type.
-pub(crate) fn goto_symbol_in_workspace(workbench: &Entity<Workbench>, window: &mut Window, cx: &mut App) {
+/// Quick Open's `#` (Go to Symbol in Workspace): searches symbols across the project as you type.
+pub(crate) fn workspace_symbol_mode(window: &mut Window, cx: &mut App) -> (QuickPickOptions, OnPick) {
+    let Some(workbench) = Workbench::for_window(window, cx).filter(|workbench| workbench.read(cx).env().root.is_some()) else {
+        return crate::quick_access::message_mode("Open a folder to search its symbols.");
+    };
     let providers: Vec<WorkspaceSymbolProvider> = cx.try_global::<SymbolProviders>().map(|p| p.workspace.clone()).unwrap_or_default();
     let env = workbench.read(cx).env().clone();
     let root = env.root_string();
@@ -264,18 +316,14 @@ pub(crate) fn goto_symbol_in_workspace(workbench: &Entity<Workbench>, window: &m
         })
     })
     .empty_text("No symbols found");
-    quick_pick(
-        options,
-        move |item, window, cx| {
-            let Some(item) = item else { return };
-            let Some((path, position)) = item.value.split_once('\u{0}') else { return };
-            let Some(reveal) = decode(position) else { return };
-            let options = OpenFile::new(path).at(reveal.line, reveal.column, None);
-            let _ = weak.update(cx, |workbench, cx| open_file(workbench, options, window, cx));
-        },
-        window,
-        cx,
-    );
+    let on_pick: OnPick = Rc::new(move |item, window, cx| {
+        let Some(item) = item else { return };
+        let Some((path, position)) = item.value.split_once('\u{0}') else { return };
+        let Some(reveal) = decode(position) else { return };
+        let options = OpenFile::new(path).at(reveal.line, reveal.column, None);
+        let _ = weak.update(cx, |workbench, cx| open_file(workbench, options, window, cx));
+    });
+    (options, on_pick)
 }
 
 #[cfg(test)]

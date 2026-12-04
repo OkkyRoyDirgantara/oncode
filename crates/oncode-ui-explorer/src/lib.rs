@@ -6,6 +6,7 @@
 //! - The initial sidebar view follows the `workbench.startupView` setting.
 
 mod explorer;
+pub mod paste;
 mod restricted;
 pub mod tree;
 mod welcome;
@@ -172,6 +173,35 @@ fn register_commands(workbench: &mut Workbench, explorer: &Entity<Explorer>, wea
             .category("Explorer")
             .key("Delete")
             .when(tree_action),
+    );
+    // Ctrl/Cmd+X, C and V in the tree (its name input keeps the keys for text), as in VS Code; from the palette, on the
+    // selection, and Paste into its folder.
+    let tree_focused = {
+        let weak = weak.clone();
+        move |window: &Window, cx: &App| weak.upgrade().is_some_and(|explorer| explorer.read(cx).tree_focused(window))
+    };
+    workbench.register_command(
+        Command::new("explorer.cut", "Cut", run(false, |explorer, _, cx| explorer.copy_selected(true, cx)))
+            .category("Explorer")
+            .key("Mod+X")
+            .keys_when(tree_focused.clone())
+            .when(has_selection.clone()),
+    );
+    workbench.register_command(
+        Command::new("explorer.copy", "Copy", run(false, |explorer, _, cx| explorer.copy_selected(false, cx)))
+            .category("Explorer")
+            .key("Mod+C")
+            .keys_when(tree_focused.clone())
+            .when(has_selection.clone()),
+    );
+    workbench.register_command(
+        Command::new("explorer.paste", "Paste", run(true, |explorer, window, cx| {
+            explorer.paste(None, window, cx);
+        }))
+        .category("Explorer")
+        .key("Mod+V")
+        .keys_when(tree_focused)
+        .when(move |_, _| has_root),
     );
     workbench.register_command(
         Command::new("explorer.copyPath", "Copy Path", run(false, |explorer, _, cx| explorer.copy_selected_path(false, cx))).category("Explorer").when(has_selection.clone()),

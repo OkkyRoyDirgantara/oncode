@@ -639,12 +639,10 @@ fn register_shell_commands(workbench: &mut Workbench, cx: &mut Context<Workbench
         }
     }
 
-    workbench.register_command(Command::new("workbench.commandPalette", "Show All Commands", |_, window, cx| show_command_palette(window, cx)).category("View").key("Mod+Shift+P").key("F1").hidden());
+    // Quick Open, as in VS Code: one box whose first character picks files, `>` commands, `:` a line, `@` and `#` symbols.
+    workbench.register_command(Command::new("workbench.commandPalette", "Show All Commands", |_, window, cx| crate::quick_access::open(">", window, cx)).category("View").key("Mod+Shift+P").key("F1").hidden());
     workbench.register_command(
-        Command::new("workbench.quickOpen", "Go to File…", {
-            let (core, label, weak) = (core.clone(), label.clone(), weak.clone());
-            move |_, window, cx| show_quick_open(core.clone(), label.clone(), weak.clone(), window, cx)
-        })
+        Command::new("workbench.quickOpen", "Go to File…", |_, window, cx| crate::quick_access::open("", window, cx))
         .category("File")
         .key("Mod+P")
         .when(move |_, _| has_workspace),
@@ -742,31 +740,6 @@ pub(crate) fn window_with_folder(folder: &std::path::Path, cx: &App) -> Option<g
     })
 }
 
-fn show_command_palette(window: &mut Window, cx: &mut App) {
-    let mut items: Vec<PickItem> = commands::all(window, cx)
-        .into_iter()
-        .filter(|c| !c.hidden && c.when.as_ref().is_none_or(|when| when(window, cx)))
-        .map(|c| {
-            let item = PickItem::new(c.label(), c.id.to_string());
-            match commands::keybindings_for(&c, cx).first() {
-                Some(binding) => item.hint(keys::format_keybinding(binding)),
-                None => item,
-            }
-        })
-        .collect();
-    items.sort_by(|a, b| a.label.cmp(&b.label));
-    quick_pick(
-        QuickPickOptions::new("Type a command", items).empty_text("No matching commands"),
-        |item, window, cx| {
-            if let Some(item) = item {
-                commands::execute_now(&item.value, &Value::Null, window, cx);
-            }
-        },
-        window,
-        cx,
-    );
-}
-
 /// Lists the color themes, starting with the one in use. The highlighted theme is shown at once; picking one
 /// saves it in the user's settings, and Escape goes back to the theme from the settings.
 fn show_theme_picker(core: Shared, label: SharedString, window: &mut Window, cx: &mut App) {
@@ -810,35 +783,3 @@ fn show_theme_picker(core: Shared, label: SharedString, window: &mut Window, cx:
     );
 }
 
-fn show_quick_open(core: Shared, label: SharedString, workbench: WeakEntity<Workbench>, window: &mut Window, cx: &mut App) {
-    let root = core.workspace_root(&label).ok();
-    let search = move |query: String, cx: &mut App| {
-        let (core, label) = (core.clone(), label.clone());
-        spawn_core(cx, async move {
-            let results = oncode_core::api::fs::quick_open(&core, &label, query, 60).await.unwrap_or_default();
-            results
-                .into_iter()
-                .map(|result| {
-                    let (folder, name) = match result.path.rsplit_once('/') {
-                        Some((folder, name)) => (folder.to_string(), name.to_string()),
-                        None => (String::new(), result.path.clone()),
-                    };
-                    let image = crate::file_icons::file_icon_path(&name);
-                    PickItem::new(name, result.path).description(folder).image(image)
-                })
-                .collect()
-        })
-    };
-    quick_pick(
-        QuickPickOptions::with_search("Go to file", search).empty_text("No matching files"),
-        move |item, window, cx| {
-            let (Some(item), Some(root)) = (item, root.clone()) else { return };
-            let path = root.join(&item.value).to_string_lossy().into_owned();
-            let _ = workbench.update(cx, |workbench, cx| {
-                workbench.open_tab(file_tab(&path), OpenOptions::default(), window, cx);
-            });
-        },
-        window,
-        cx,
-    );
-}
