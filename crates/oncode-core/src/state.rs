@@ -491,22 +491,32 @@ impl Core {
         let watch_label = label.to_string();
         let watch_root = root.clone();
         let watch_index = index.clone();
+        // Changed files (Git ignores them or not) are added to the index or removed from it.
+        let update_index = move |index: &RwLock<FileIndex>, root: &Path, paths: &[String], ignored: bool| {
+            let mut index = index.write().unwrap();
+            for path in paths {
+                let full = Path::new(path);
+                let Ok(rel) = full.strip_prefix(root) else { continue };
+                let rel = rel.to_string_lossy().replace('\\', "/");
+                if full.is_file() {
+                    if ignored {
+                        index.add_ignored(&rel);
+                    } else {
+                        index.add(&rel);
+                    }
+                } else if !full.exists() {
+                    index.remove(&rel);
+                }
+            }
+        };
         let watcher = Watcher::start(&root, &[], move |event| match event {
+            // Only Quick Open lists them: nothing else is refreshed.
+            WatchEvent::IgnoredFiles { paths } => update_index(&watch_index, &watch_root, &paths, true),
             WatchEvent::Files { paths, overflow } => {
                 if overflow {
                     *watch_index.write().unwrap() = FileIndex::build(&watch_root);
                 } else {
-                    let mut index = watch_index.write().unwrap();
-                    for path in &paths {
-                        let full = Path::new(path);
-                        let Ok(rel) = full.strip_prefix(&watch_root) else { continue };
-                        let rel = rel.to_string_lossy().replace('\\', "/");
-                        if full.is_file() {
-                            index.add(&rel);
-                        } else if !full.exists() {
-                            index.remove(&rel);
-                        }
-                    }
+                    update_index(&watch_index, &watch_root, &paths, false);
                 }
                 let Some(state) = core.upgrade() else { return };
                 state.emit(CoreEvent::FsChanged { window: watch_label.clone(), paths, overflow });

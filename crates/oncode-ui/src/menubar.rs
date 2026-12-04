@@ -129,7 +129,7 @@ pub const MENUS: &[(&str, &[Option<&str>])] = &[
             Some("forge.signIn"),
         ],
     ),
-    ("Terminal", &[Some("terminal.new"), Some("terminal.toggle"), Some("terminal.focusNext"), None, Some("terminal.clear"), Some("terminal.kill")]),
+    ("Terminal", &[Some("terminal.new"), Some("terminal.toggle"), Some("terminal.focusNext"), None, Some("terminal.rename"), Some("terminal.clear"), Some("terminal.kill")]),
     ("Help", &[Some("workbench.commandPalette"), Some("keybindings.openJson"), Some("settings.openJson"), None, Some("update.check")]),
 ];
 

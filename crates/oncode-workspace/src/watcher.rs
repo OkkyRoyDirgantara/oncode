@@ -31,6 +31,10 @@ pub enum WatchEvent {
     /// If there are too many changes or the operating system lost events, `paths` is empty and
     /// `overflow` is `true`: reload everything.
     Files { paths: Vec<String>, overflow: bool },
+    /// Files that Git ignores changed, in folders it does not ignore (`.env`, `debug.log`); absolute paths without
+    /// duplicates. They are reported apart so that only lists of files (Quick Open) follow them, and nothing is
+    /// reloaded for them. Not sent with an overflow, which covers them too; past `MAX_PATHS` the rest is dropped.
+    IgnoredFiles { paths: Vec<String> },
     /// The contents of a watched Git directory changed. `git_dir` is exactly the path
     /// given by the caller.
     ///
@@ -189,6 +193,8 @@ struct GitFlags {
 struct Pending {
     /// Paths relative to the project root.
     files: BTreeSet<PathBuf>,
+    /// Files Git ignores in folders it does not, relative to the project root.
+    ignored: BTreeSet<PathBuf>,
     overflow: bool,
     git: BTreeMap<String, GitFlags>,
     /// Set every time a new change is recorded; used to manage the quiet period.
@@ -207,10 +213,19 @@ impl Pending {
         }
     }
 
+    fn add_ignored_file(&mut self, rel: PathBuf) {
+        if self.overflow || self.ignored.len() >= MAX_PATHS {
+            return;
+        }
+        self.touched = true;
+        self.ignored.insert(rel);
+    }
+
     fn set_overflow(&mut self) {
         self.touched = true;
         self.overflow = true;
         self.files.clear();
+        self.ignored.clear();
     }
 }
 
@@ -280,9 +295,15 @@ impl Worker {
         let pending = std::mem::take(&mut self.pending);
         if pending.overflow {
             (self.on_event)(WatchEvent::Files { paths: Vec::new(), overflow: true });
-        } else if !pending.files.is_empty() {
-            let paths = pending.files.iter().map(|rel| self.root_shown.join(rel).to_string_lossy().into_owned()).collect();
-            (self.on_event)(WatchEvent::Files { paths, overflow: false });
+        } else {
+            if !pending.files.is_empty() {
+                let paths = pending.files.iter().map(|rel| self.root_shown.join(rel).to_string_lossy().into_owned()).collect();
+                (self.on_event)(WatchEvent::Files { paths, overflow: false });
+            }
+            if !pending.ignored.is_empty() {
+                let paths = pending.ignored.iter().map(|rel| self.root_shown.join(rel).to_string_lossy().into_owned()).collect();
+                (self.on_event)(WatchEvent::IgnoredFiles { paths });
+            }
         }
         for (git_dir, flags) in pending.git {
             (self.on_event)(WatchEvent::Git { git_dir, refs: flags.refs, index: flags.index, state: flags.state });
@@ -341,6 +362,10 @@ impl Worker {
             return;
         }
         if self.rules.is_ignored(path, is_dir) {
+            // A file Git ignores in a folder it does not (`.env`): reported apart, for lists of files.
+            if !is_dir && path.parent().is_some_and(|parent| !self.rules.is_ignored(parent, true)) {
+                self.pending.add_ignored_file(rel.to_path_buf());
+            }
             return;
         }
         self.pending.add_file(rel.to_path_buf());
@@ -586,9 +611,24 @@ mod tests {
                 .into_iter()
                 .flat_map(|e| match e {
                     WatchEvent::Files { paths, .. } => paths,
-                    WatchEvent::Git { .. } => Vec::new(),
+                    WatchEvent::IgnoredFiles { .. } | WatchEvent::Git { .. } => Vec::new(),
                 })
                 .collect()
+        }
+
+        /// All paths ever reported through `IgnoredFiles`, sorted.
+        fn ignored_paths(&self) -> Vec<String> {
+            let mut paths: Vec<String> = self
+                .all()
+                .into_iter()
+                .flat_map(|e| match e {
+                    WatchEvent::IgnoredFiles { paths } => paths,
+                    _ => Vec::new(),
+                })
+                .collect();
+            paths.sort();
+            paths.dedup();
+            paths
         }
 
         fn has_path(&self, path: &Path) -> bool {
@@ -718,7 +758,7 @@ mod tests {
     }
 
     #[test]
-    fn ignored_paths_produce_no_events() {
+    fn ignored_files_are_reported_apart_and_ignored_folders_not_at_all() {
         for &mode in MODES {
             let (_tmp, root) = temp_root();
             write(&root.join(".gitignore"), "target/\n*.log\n");
@@ -739,6 +779,9 @@ mod tests {
 
             let paths = events.paths();
             assert_eq!(paths, [visible.to_string_lossy().into_owned()], "{mode:?}");
+            // Ignored files in folders that are not ignored (for Quick Open); nothing from ignored folders.
+            let expected: Vec<String> = [root.join("debug.log"), root.join("src").join("trace.log")].iter().map(|p| p.to_string_lossy().into_owned()).collect();
+            events.wait("ignored files reported", |e| e.ignored_paths() == expected);
         }
     }
 

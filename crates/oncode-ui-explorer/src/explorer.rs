@@ -1153,10 +1153,17 @@ impl Explorer {
                     .item(item("Copy Relative Path", Box::new(move |this, _, cx| this.copy_path(&copy_relative, true, cx))));
                 Self::contributed_items(menu, contributed, &entry.path, window, cx)
             }
+            // The project folder itself: the empty space below the rows, or the bar with its name.
             None => {
-                let (new_file_dir, new_folder_dir) = (root.clone(), root);
-                menu.item(item("New File…", Box::new(move |this, window, cx| this.new_entry(EntryKind::File, Some(new_file_dir.clone()), window, cx))))
+                let (new_file_dir, new_folder_dir) = (root.clone(), root.clone());
+                let (reveal, copy) = (root.clone(), root.clone());
+                let menu = menu
+                    .item(item("New File…", Box::new(move |this, window, cx| this.new_entry(EntryKind::File, Some(new_file_dir.clone()), window, cx))))
                     .item(item("New Folder…", Box::new(move |this, window, cx| this.new_entry(EntryKind::Folder, Some(new_folder_dir.clone()), window, cx))))
+                    .separator()
+                    .item(item(REVEAL_LABEL, Box::new(move |this, _, cx| this.reveal_in_file_manager(&reveal, cx))))
+                    .item(item("Copy Path", Box::new(move |this, _, cx| this.copy_path(&copy, false, cx))));
+                Self::contributed_items(menu, FOLDER_COMMANDS, &root, window, cx)
                     .separator()
                     .item(item("Refresh", Box::new(|this, _, cx| this.refresh(cx))))
                     .item(item("Collapse All", Box::new(|this, _, cx| this.collapse_all(cx))))
@@ -1340,9 +1347,11 @@ impl Explorer {
     fn render_toolbar(&self, root: &str, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let name = base_name(root).to_string();
+        let this = cx.entity().downgrade();
         let button = |id: &'static str, icon: Lucide, tooltip: &'static str| Button::new(id).ghost().xsmall().icon(Icon::new(icon)).tooltip(tooltip);
         h_flex()
             .id("explorer-toolbar")
+            .test_support()
             .w_full()
             .h(px(28.))
             .flex_none()
@@ -1356,6 +1365,9 @@ impl Explorer {
             .child(button("explorer-new-folder", Lucide::FolderPlus, "New Folder…").on_click(cx.listener(|this, _, window, cx| this.new_entry(EntryKind::Folder, None, window, cx))))
             .child(button("explorer-refresh", Lucide::RefreshCw, "Refresh").on_click(cx.listener(|this, _, _, cx| this.refresh(cx))))
             .child(button("explorer-collapse-all", Lucide::ChevronsDownUp, "Collapse All").on_click(cx.listener(|this, _, _, cx| this.collapse_all(cx))))
+            // The bar stands for the project folder: its menu is the folder's.
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.menu_target = None))
+            .context_menu(move |menu, window, cx| Self::build_menu(&this, menu, window, cx))
     }
 
     fn render_tree(&self, root: &str, cx: &mut Context<Self>) -> AnyElement {

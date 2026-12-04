@@ -562,3 +562,70 @@ async fn inline_find_bar_counts_and_steps_through_matches(cx: &mut TestAppContex
     assert!(cx.update(|cx| session.read(cx).find_state(cx)).is_none(), "Escape closes the bar");
     assert!(window.update(cx, |window, cx| session.read(cx).focus_handle_is_focused(window)), "the terminal has the keyboard again");
 }
+
+/// Types `text` into the open dialog's input in place of its contents and presses its main button.
+fn answer_dialog(window: &TestWindow, cx: &mut TestAppContext, text: &str) {
+    cx.run_until_parked();
+    window.update(cx, |window, cx| {
+        use gpui_kit::component::WindowExt as _;
+        window.render_frame(cx);
+        assert!(window.has_active_dialog(cx), "a dialog is open");
+        window.press("secondary-a", cx);
+        if text.is_empty() {
+            window.press("backspace", cx);
+        } else {
+            window.input(text, cx);
+        }
+        window.press("enter", cx);
+    });
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+async fn a_renamed_terminal_keeps_its_name_until_it_is_cleared(cx: &mut TestAppContext) {
+    let app = TestApp::new(cx);
+    cx.update(oncode_ui_terminal::init);
+    let (window, workbench, panel) = open_with_terminal(&app, cx).await;
+    let session = cx.update(|cx| panel.read(cx).active_session().unwrap().clone());
+    let id = cx.update(|cx| session.read(cx).session_id());
+    let title = |cx: &mut TestAppContext| cx.update(|cx| session.read(cx).title().to_string());
+
+    // A Windows console host titles the terminal with the shell's path: the tab shows the shell's name.
+    session.update(cx, |session, cx| session.inject_output(b"\x1b]0;C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\x07", cx));
+    assert_eq!(title(cx), "powershell");
+
+    assert!(window.run_command(cx, "terminal.rename"));
+    answer_dialog(&window, cx, "Dev server");
+    assert_eq!(title(cx), "Dev server");
+    assert!(cx.update(|cx| session.read(cx).is_renamed()));
+
+    // Titles the shell sets afterwards do not replace the name.
+    session.update(cx, |session, cx| session.inject_output(b"\x1b]0;vim notes.txt\x07", cx));
+    assert_eq!(title(cx), "Dev server");
+
+    // With a single terminal its name is in the panel bar; double-clicking it renames it too. An empty name goes
+    // back to the shell's title.
+    window.update(cx, |window, cx| {
+        window.render_frame(cx);
+        window.double_click("terminal-title", cx);
+    });
+    answer_dialog(&window, cx, "");
+    assert!(!cx.update(|cx| session.read(cx).is_renamed()));
+    assert_ne!(title(cx), "Dev server");
+
+    // With two terminals they are listed; double-clicking one in the list renames it. As an editor-area tab, the
+    // tab has the name.
+    assert!(window.run_command(cx, "terminal.new"));
+    window.wait_until(cx, "second terminal", |_, cx| panel.read(cx).sessions().len() == 2).await;
+    window.update(cx, |window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("terminal-title").is_none(), "the list shows the names");
+        window.double_click(format!("terminal-tab-{id}"), cx);
+    });
+    answer_dialog(&window, cx, "Build");
+    window.update(cx, |window, cx| panel.update(cx, |panel, cx| panel.move_to_editor(id, window, cx)));
+    window.wait_until(cx, "the tab has the name", |_, cx| workbench.read(cx).model().all_tabs().any(|tab| tab_session(tab) == Some(id) && tab.title == "Build")).await;
+    session.update(cx, |session, cx| session.inject_output(b"\x1b]0;top\x07", cx));
+    cx.run_until_parked();
+    assert!(cx.update(|cx| workbench.read(cx).model().all_tabs().any(|tab| tab_session(tab) == Some(id) && tab.title == "Build")));
+}

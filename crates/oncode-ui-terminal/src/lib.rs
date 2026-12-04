@@ -13,6 +13,7 @@ pub mod mouse;
 pub mod paint;
 pub mod palette;
 pub mod panel;
+pub mod title;
 pub mod view;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -62,7 +63,10 @@ fn setup(workbench: &mut Workbench, window: &mut Window, cx: &mut Context<Workbe
             let terminal = terminal.clone();
             move |_, _, _| terminal.clone().into()
         })
-        .actions(panel_actions),
+        .actions({
+            let terminal = terminal.downgrade();
+            move |window, cx| panel_actions(terminal.upgrade().as_ref(), window, cx)
+        }),
     );
     workbench.register_status(StatusItem::new("terminal.toggle", StatusAlign::Left, 30, |_, _, cx| cx.new(|_| TerminalButton).into()), window, cx);
 
@@ -181,6 +185,11 @@ fn setup(workbench: &mut Workbench, window: &mut Window, cx: &mut Context<Workbe
         .category("Terminal"),
     );
     workbench.register_command(
+        Command::new("terminal.rename", "Rename Terminal…", with_panel(|_, terminal, args, window, cx| terminal.update(cx, |terminal, cx| terminal.rename_active(panel_only(args), window, cx))))
+            .category("Terminal")
+            .when(has_session.clone()),
+    );
+    workbench.register_command(
         Command::new("terminal.kill", "Kill Terminal", with_panel(|_, terminal, args, window, cx| terminal.update(cx, |terminal, cx| terminal.kill_active(panel_only(args), window, cx))))
             .category("Terminal")
             .when(has_session.clone()),
@@ -230,7 +239,7 @@ fn split(workbench: &mut Workbench, terminal: Entity<TerminalPanel>, args: &Valu
 }
 
 /// Buttons in the panel's tab bar: new terminal, split, move to the editor area, and kill.
-fn panel_actions(_: &mut Window, _: &mut App) -> AnyElement {
+fn panel_actions(terminal: Option<&Entity<TerminalPanel>>, _: &mut Window, cx: &mut App) -> AnyElement {
     let button = |id: &'static str, icon: Lucide, tooltip: &'static str, command: &'static str| {
         Button::new(id).ghost().xsmall().icon(Icon::new(icon)).tooltip(tooltip).on_click(move |_, window, cx| {
             oncode_ui::execute(command, json!({ "panel": true }), window, cx);
@@ -238,6 +247,7 @@ fn panel_actions(_: &mut Window, _: &mut App) -> AnyElement {
     };
     h_flex()
         .gap_0p5()
+        .children(terminal.and_then(|terminal| TerminalPanel::single_title(terminal, cx)))
         .child(button("terminal-new", Lucide::Plus, "New Terminal", "terminal.new"))
         .child(button("terminal-split", Lucide::Columns2, "Split Terminal", "terminal.split"))
         .child(button("terminal-move-to-editor", Lucide::SquareArrowOutUpRight, "Move Terminal into Editor Area", "terminal.moveToEditor"))

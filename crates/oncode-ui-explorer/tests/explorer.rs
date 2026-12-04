@@ -553,18 +553,17 @@ async fn the_context_menu_reveals_a_file_or_a_folder_in_the_system_file_manager(
     f.context_menu(cx, "explorer-row-src", REVEAL_LABEL);
     assert_eq!(*revealed.borrow(), [text(&project.join("README.md")), text(&project.join("src"))], "a folder can be revealed too");
 
-    // The tree background is not a file or folder: there is no reveal item.
-    f.window.update(cx, |window, cx| {
-        window.render_frame(cx);
-        window.right_click("explorer-tree", cx);
-    });
-    cx.run_until_parked();
-    let (has_background_menu, has_reveal) = f.window.update(cx, |window, cx| {
-        window.render_frame(cx);
-        (window.try_find_by_label("Refresh").is_some(), window.try_find_by_label(REVEAL_LABEL).is_some())
-    });
-    assert!(has_background_menu, "the tree background menu is open");
-    assert!(!has_reveal);
+    // The tree background and the bar at the top stand for the project folder, which can be revealed too.
+    f.context_menu(cx, "explorer-tree", REVEAL_LABEL);
+    assert_eq!(revealed.borrow().last(), Some(&text(&project)), "the background reveals the project folder");
+    f.context_menu(cx, "explorer-toolbar", REVEAL_LABEL);
+    assert_eq!(revealed.borrow().len(), 4);
+    assert_eq!(revealed.borrow().last(), Some(&text(&project)), "the bar with the folder's name reveals it");
+
+    // After a row's menu, the bar's menu is still the project folder's (not the row's).
+    f.context_menu(cx, "explorer-row-README.md", "Copy Relative Path");
+    f.context_menu(cx, "explorer-toolbar", "Copy Path");
+    assert_eq!(cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text())), Some(text(&project)));
 }
 
 #[gpui_kit::test]

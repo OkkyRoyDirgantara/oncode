@@ -38,6 +38,7 @@ use crate::layout::SessionId;
 use crate::mouse::{self, MouseAction, MouseEncoding, ReportButton, ReportModifiers, WheelTarget};
 use crate::paint::{self, paint_frame, CellMetrics};
 use crate::palette::{to_hsla, Palette};
+use crate::title::display_title;
 use crate::{font, grid};
 
 const IS_MAC: bool = cfg!(target_os = "macos");
@@ -51,7 +52,7 @@ type Metrics = CellMetrics;
 pub enum SessionEvent {
     /// The shell process ended.
     Exited,
-    /// The title (OSC 0/2) changed.
+    /// The title changed: set by the program (OSC 0/2) or renamed by the user.
     TitleChanged,
     /// This terminal received keyboard focus.
     Focused,
@@ -66,7 +67,10 @@ pub struct TerminalSession {
     pub(crate) emulator: Emulator,
     /// The PTY id from `oncode-core`; `None` while the process is starting.
     id: Option<u32>,
+    /// The title set by the program (see [`display_title`]), or the initial `Terminal N`.
     title: SharedString,
+    /// The name the user gave this terminal (Rename…); shown instead of `title` until cleared.
+    custom_title: Option<SharedString>,
     exited: Option<Option<i32>>,
     error: Option<String>,
     input: Option<mpsc::UnboundedSender<Vec<u8>>>,
@@ -230,6 +234,7 @@ impl TerminalSession {
             emulator: Emulator::new(GridSize::new(80, 24)),
             id: None,
             title: program.as_ref().map_or_else(|| format!("Terminal {number}"), |(_, _, title)| title.clone()).into(),
+            custom_title: None,
             program: program.map(|(program, args, _)| (program, args)),
             exited: None,
             error: None,
@@ -284,8 +289,33 @@ impl TerminalSession {
         this
     }
 
+    /// The name shown on the terminal's tab: the user's name for it, otherwise the program's title.
     pub fn title(&self) -> &SharedString {
-        &self.title
+        self.custom_title.as_ref().unwrap_or(&self.title)
+    }
+
+    /// Whether the user renamed this terminal.
+    pub fn is_renamed(&self) -> bool {
+        self.custom_title.is_some()
+    }
+
+    /// Gives this terminal a name of the user's choosing; titles the program sets no longer replace it. An empty
+    /// name (or `None`) goes back to the program's title.
+    pub fn rename(&mut self, name: Option<&str>, cx: &mut Context<Self>) {
+        let name = name.map(str::trim).filter(|name| !name.is_empty()).map(|name| SharedString::from(name.to_string()));
+        if name != self.custom_title {
+            self.custom_title = name;
+            cx.emit(SessionEvent::TitleChanged);
+            cx.notify();
+        }
+    }
+
+    /// Feeds `bytes` to the screen as if the program had written them (escape sequences included); for tests.
+    #[doc(hidden)]
+    pub fn inject_output(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        self.emulator.inject(bytes);
+        self.handle_emulator_events(cx);
+        cx.notify();
     }
 
     /// The current cell width and line height; `None` before the terminal is first drawn.
@@ -436,17 +466,7 @@ impl TerminalSession {
                 }
             }
         }
-        for event in self.emulator.take_events() {
-            match event {
-                // The emulator's reply to the program (e.g. a cursor position report).
-                TermEmuEvent::PtyWrite(text) => self.write(text.into_bytes()),
-                TermEmuEvent::Title(title) if !title.trim().is_empty() => {
-                    self.title = title.into();
-                    cx.emit(SessionEvent::TitleChanged);
-                }
-                _ => {}
-            }
-        }
+        self.handle_emulator_events(cx);
         // Resumed right away (a cheap call), in step with the pause decided on the delivering thread.
         let (core, id) = (&self.env.core, self.id);
         self.flow.processed(processed, |paused| {
@@ -460,6 +480,26 @@ impl TerminalSession {
             self.refresh_matches(false, cx);
         }
         cx.notify();
+    }
+
+    /// Acts on what the emulator reported while processing output: replies to the program and title changes.
+    fn handle_emulator_events(&mut self, cx: &mut Context<Self>) {
+        for event in self.emulator.take_events() {
+            match event {
+                // The emulator's reply to the program (e.g. a cursor position report).
+                TermEmuEvent::PtyWrite(text) => self.write(text.into_bytes()),
+                TermEmuEvent::Title(title) => {
+                    let title = display_title(&title);
+                    if !title.trim().is_empty() && title != self.title.as_ref() {
+                        self.title = title.into();
+                        if self.custom_title.is_none() {
+                            cx.emit(SessionEvent::TitleChanged);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
     /// While a synchronized update is open, wakes up at its deadline to end it if the program has not.

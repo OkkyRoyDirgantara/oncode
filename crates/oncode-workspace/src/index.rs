@@ -1,5 +1,6 @@
 //! File path index for quick open.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::mpsc;
 
@@ -9,7 +10,7 @@ use nucleo_matcher::{Config, Matcher, Utf32Str};
 use serde::Serialize;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::gitignore::walk_builder;
+use crate::gitignore::walk_builder_with_ignored_files;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,23 +22,33 @@ pub struct QuickOpenItem {
     /// Character indices (Unicode code points) in `path` that match the pattern, ascending;
     /// used for highlighting.
     pub indices: Vec<u32>,
+    /// Git ignores the file (e.g. `.env`).
+    pub ignored: bool,
 }
 
 /// A sorted list of project file paths, for fuzzy matching.
+///
+/// Files that Git ignores are listed when the folder they are in is not ignored, such as `.env` or `debug.log`
+/// (as Zed does), so they can be found even though VS Code leaves them out. Folders that are ignored, such as
+/// `node_modules/` or `target/`, are left out with everything in them.
 #[derive(Debug, Clone, Default)]
 pub struct FileIndex {
     /// Sorted ascending (per byte) and without duplicates.
     paths: Vec<String>,
+    /// The paths in `paths` that Git ignores.
+    ignored: HashSet<String>,
 }
 
 impl FileIndex {
-    /// Walks `root` honoring gitignore; hidden files are included, `.git` is not.
-    /// Symlinks to files are recorded but symlinks to folders are not followed. Blocking.
+    /// Walks `root`, skipping the folders Git ignores (files it ignores are marked); hidden files are included,
+    /// `.git` is not. Symlinks to files are recorded but symlinks to folders are not followed. Blocking.
     pub fn build(root: &Path) -> FileIndex {
         let root = &crate::fs::absolute(root).unwrap_or_else(|_| root.to_path_buf());
-        let (tx, rx) = mpsc::channel::<String>();
-        walk_builder(root).build_parallel().run(|| {
+        let (tx, rx) = mpsc::channel::<(String, bool)>();
+        let (walker, rules) = walk_builder_with_ignored_files(root);
+        walker.build_parallel().run(|| {
             let tx = tx.clone();
+            let rules = rules.clone();
             Box::new(move |entry| {
                 let Ok(entry) = entry else { return WalkState::Continue };
                 let Some(file_type) = entry.file_type() else { return WalkState::Continue };
@@ -48,16 +59,27 @@ impl FileIndex {
                     return WalkState::Continue;
                 }
                 if let Ok(rel) = entry.path().strip_prefix(root) {
-                    let _ = tx.send(to_slash(rel));
+                    let ignored = entry.path().parent().is_some_and(|parent| rules.is_entry_ignored(parent, entry.path(), false));
+                    let _ = tx.send((to_slash(rel), ignored));
                 }
                 WalkState::Continue
             })
         });
         drop(tx);
-        let mut paths: Vec<String> = rx.into_iter().filter(|p| !p.is_empty()).collect();
+        let mut ignored = HashSet::new();
+        let mut paths: Vec<String> = rx
+            .into_iter()
+            .filter(|(path, _)| !path.is_empty())
+            .map(|(path, is_ignored)| {
+                if is_ignored {
+                    ignored.insert(path.clone());
+                }
+                path
+            })
+            .collect();
         paths.sort_unstable();
         paths.dedup();
-        FileIndex { paths }
+        FileIndex { paths, ignored }
     }
 
     /// Number of files in the index.
@@ -74,22 +96,28 @@ impl FileIndex {
         &self.paths
     }
 
+    /// Whether Git ignores the file at `rel_path` (as listed in the index).
+    pub fn is_ignored(&self, rel_path: &str) -> bool {
+        self.ignored.contains(rel_path)
+    }
+
     /// Fuzzy matching against relative paths (smart case, path-aware scoring from
     /// `nucleo-matcher`). Space-separated words must all match. An empty pattern
-    /// returns the first `limit` paths alphabetically.
+    /// returns the first `limit` paths alphabetically, the files Git ignores last.
     ///
-    /// Results are sorted by descending score, then shorter paths first.
+    /// Results are sorted by descending score, then files Git does not ignore first, then shorter paths first.
     pub fn query(&self, pattern: &str, limit: usize) -> Vec<QuickOpenItem> {
         if limit == 0 {
             return Vec::new();
         }
         let pattern = pattern.trim();
         if pattern.is_empty() {
-            return self
-                .paths
-                .iter()
+            let (ignored, tracked): (Vec<&String>, Vec<&String>) = self.paths.iter().partition(|path| self.ignored.contains(*path));
+            return tracked
+                .into_iter()
+                .chain(ignored)
                 .take(limit)
-                .map(|path| QuickOpenItem { path: path.clone(), score: 0, indices: Vec::new() })
+                .map(|path| QuickOpenItem { path: path.clone(), score: 0, indices: Vec::new(), ignored: self.ignored.contains(path) })
                 .collect();
         }
 
@@ -103,8 +131,9 @@ impl FileIndex {
                 scored.push((score, path));
             }
         }
+        let ignored = |path: &String| self.ignored.contains(path);
         let order = |a: &(u32, &String), b: &(u32, &String)| {
-            b.0.cmp(&a.0).then_with(|| a.1.len().cmp(&b.1.len())).then_with(|| a.1.cmp(b.1))
+            b.0.cmp(&a.0).then_with(|| ignored(a.1).cmp(&ignored(b.1))).then_with(|| a.1.len().cmp(&b.1.len())).then_with(|| a.1.cmp(b.1))
         };
         if scored.len() > limit {
             scored.select_nth_unstable_by(limit - 1, order);
@@ -121,16 +150,30 @@ impl FileIndex {
                 pattern.indices(Utf32Str::new(path, &mut buf), &mut matcher, &mut raw);
                 raw.sort_unstable();
                 raw.dedup();
-                QuickOpenItem { path: path.clone(), score, indices: char_indices(path, &raw) }
+                QuickOpenItem { path: path.clone(), score, indices: char_indices(path, &raw), ignored: self.ignored.contains(path) }
             })
             .collect()
     }
 
     /// Adds one file; has no effect if it is already there.
     pub fn add(&mut self, rel_path: &str) {
+        self.insert(rel_path, false);
+    }
+
+    /// Adds one file that Git ignores (or marks it ignored if it is already there).
+    pub fn add_ignored(&mut self, rel_path: &str) {
+        self.insert(rel_path, true);
+    }
+
+    fn insert(&mut self, rel_path: &str, ignored: bool) {
         let path = clean(rel_path);
         if path.is_empty() {
             return;
+        }
+        if ignored {
+            self.ignored.insert(path.clone());
+        } else {
+            self.ignored.remove(&path);
         }
         if let Err(pos) = self.paths.binary_search(&path) {
             self.paths.insert(pos, path);
@@ -145,11 +188,14 @@ impl FileIndex {
         }
         if let Ok(pos) = self.paths.binary_search(&path) {
             self.paths.remove(pos);
+            self.ignored.remove(&path);
         }
         let prefix = format!("{path}/");
         let start = self.paths.partition_point(|p| p.as_str() < prefix.as_str());
         let len = self.paths[start..].iter().take_while(|p| p.starts_with(&prefix)).count();
-        self.paths.drain(start..start + len);
+        for removed in self.paths.drain(start..start + len) {
+            self.ignored.remove(&removed);
+        }
     }
 }
 
@@ -226,12 +272,52 @@ mod tests {
         fs::create_dir_all(root.join("empty-dir")).unwrap();
 
         let index = FileIndex::build(root);
+        // Ignored files are listed (and marked), ignored folders are not.
         assert_eq!(
             index.paths(),
-            [".env", ".gitignore", "Cargo.toml", "src/main.rs", "src/util/.gitignore", "src/util/mod.rs"]
+            [".env", ".gitignore", "Cargo.toml", "debug.log", "local-notes.md", "src/main.rs", "src/util/.gitignore", "src/util/generated.rs", "src/util/mod.rs"]
         );
-        assert_eq!(index.len(), 6);
+        assert_eq!(index.len(), 9);
         assert!(!index.is_empty());
+        let ignored: Vec<&str> = index.paths().iter().filter(|p| index.is_ignored(p)).map(String::as_str).collect();
+        assert_eq!(ignored, ["debug.log", "local-notes.md", "src/util/generated.rs"]);
+    }
+
+    #[test]
+    fn a_gitignored_env_file_is_found_after_the_files_git_tracks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(&root.join(".git/HEAD"), "ref: refs/heads/main\n");
+        write(&root.join(".gitignore"), ".env\nnode_modules/\n");
+        write(&root.join(".env"), "SECRET=1\n");
+        write(&root.join(".env.example"), "SECRET=\n");
+        write(&root.join("node_modules/dotenv/.env"), "");
+        write(&root.join("src/app.ts"), "");
+        let index = FileIndex::build(root);
+
+        let items = index.query(".env", 10);
+        assert_eq!(paths(&items), [".env.example", ".env"], "found; nothing from node_modules");
+        assert_eq!(items.iter().map(|i| i.ignored).collect::<Vec<_>>(), [false, true]);
+        // With equal scores, the files Git tracks come first; an empty pattern lists ignored files last.
+        let mut index = index_of(&["b.env", "a.env"]);
+        index.add_ignored("a.env");
+        assert_eq!(paths(&index.query("env", 10)), ["b.env", "a.env"]);
+        assert_eq!(paths(&index.query("", 10)), ["b.env", "a.env"]);
+    }
+
+    #[test]
+    fn ignored_marks_follow_adds_and_removes() {
+        let mut index = index_of(&["src/a.rs"]);
+        index.add_ignored(".env");
+        index.add_ignored("logs/x.log");
+        assert!(index.is_ignored(".env") && index.is_ignored("logs/x.log") && !index.is_ignored("src/a.rs"));
+        // No longer ignored (its rule was removed): added again as a regular file.
+        index.add(".env");
+        assert!(!index.is_ignored(".env"));
+        index.remove("logs");
+        assert_eq!(index.paths(), [".env", "src/a.rs"]);
+        index.add("logs/x.log");
+        assert!(!index.is_ignored("logs/x.log"), "a removed file loses its mark");
     }
 
     #[test]
@@ -336,7 +422,7 @@ mod tests {
 
     #[test]
     fn item_serializes_as_camel_case() {
-        let item = QuickOpenItem { path: "a/b".into(), score: 7, indices: vec![0, 2] };
-        assert_eq!(serde_json::to_value(&item).unwrap(), serde_json::json!({ "path": "a/b", "score": 7, "indices": [0, 2] }));
+        let item = QuickOpenItem { path: "a/b".into(), score: 7, indices: vec![0, 2], ignored: false };
+        assert_eq!(serde_json::to_value(&item).unwrap(), serde_json::json!({ "path": "a/b", "score": 7, "indices": [0, 2], "ignored": false }));
     }
 }
