@@ -12,15 +12,16 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui_kit::component::button::Button;
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, relative, AnyElement, App, AppContext as _, Context, DragMoveEvent, Entity, FocusHandle, Focusable, Global, InteractiveElement as _, IntoElement,
+    div, px, relative, AnyElement, App, AppContext as _, ClickEvent, Context, DragMoveEvent, Entity, FocusHandle, Focusable, Global, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, WeakEntity, Window,
 };
 use oncode_ui::model::{drop_zone, DropZone, SplitSide};
+use oncode_ui::overlay::{self, TextPrompt};
 use oncode_ui::{DraggedTab, Env, Lucide, OpenOptions, TabContent, TabData, TabDragPreview, TabKind, ViewTab, Workbench, WorkbenchEvent};
 use serde_json::json;
 
@@ -282,6 +283,27 @@ impl TerminalPanel {
         }
     }
 
+    /// Asks for a new name for terminal `id`. Titles the shell sets no longer replace the name; an empty name goes
+    /// back to them.
+    pub fn rename(&mut self, id: SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.sessions.get(&id) else { return };
+        let current = session.read(cx).title().to_string();
+        let prompt = TextPrompt::new("Rename Terminal", "Rename").initial(current).placeholder("Leave empty to use the shell's title");
+        let answer = overlay::prompt_text(prompt, window, cx);
+        let session = session.downgrade();
+        cx.spawn(async move |_, cx| {
+            let Some(name) = answer.await else { return };
+            let _ = session.update(cx, |session, cx| session.rename(Some(&name), cx));
+        })
+        .detach();
+    }
+
+    pub fn rename_active(&mut self, panel_only: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.target(panel_only, window, cx) {
+            self.rename(id, window, cx);
+        }
+    }
+
     pub fn focus_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(next) = self.layout.cycle(1) {
             self.layout.active = Some(next);
@@ -479,7 +501,14 @@ impl TerminalPanel {
             .when_some(glyph, |el, glyph| el.child(div().flex_none().w(px(10.)).text_color(theme.muted_foreground).child(glyph)))
             .child(Icon::new(Lucide::SquareTerminal).small())
             .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(title.clone()))
-            .on_click(cx.listener(move |this, _, window, cx| this.select(id, window, cx)))
+            // A double click renames it, as in VS Code.
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                if event.click_count() >= 2 {
+                    this.rename(id, window, cx);
+                } else {
+                    this.select(id, window, cx);
+                }
+            }))
             // Drag to the editor area to make it a tab, or onto another terminal to split.
             .on_drag(DraggedTab { tab: session_tab(id, &title), from: None }, |dragged, _, _, cx| {
                 cx.stop_propagation();
@@ -488,22 +517,63 @@ impl TerminalPanel {
             .can_drop(|value, _, _| is_terminal_drag(value))
             .drag_over::<DraggedTab>(|style, _, _, cx| style.bg(cx.theme().drop_target))
             .on_drop(cx.listener(move |this, dragged: &DraggedTab, window, cx| this.drop_in_panel(dragged, PanelDrop::Alone(Some(id)), window, cx)))
-            .context_menu(move |menu, _, _| {
-                let action = |f: fn(&mut TerminalPanel, SessionId, &mut Window, &mut Context<TerminalPanel>)| {
-                    let weak = weak.clone();
-                    move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
-                        let _ = weak.update(cx, |this, cx| f(this, id, window, cx));
-                    }
-                };
-                let menu = menu.item(PopupMenuItem::new("Split Terminal").on_click(action(|this, id, window, cx| {
-                    this.split(Some(id), window, cx);
-                })));
-                let menu = if in_split { menu.item(PopupMenuItem::new("Unsplit Terminal").on_click(action(TerminalPanel::unsplit))) } else { menu };
-                menu.item(PopupMenuItem::new("Move Terminal into Editor Area").on_click(action(TerminalPanel::move_to_editor)))
-                    .separator()
-                    .item(PopupMenuItem::new("Kill Terminal").on_click(action(TerminalPanel::kill)))
-            })
+            .context_menu(Self::entry_menu(weak, id, in_split))
             .into_any_element()
+    }
+
+    /// The menu of terminal `id`: its entry in the list, or its name in the panel bar.
+    fn entry_menu(weak: WeakEntity<Self>, id: SessionId, in_split: bool) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+        move |menu, _, _| {
+            let action = |f: fn(&mut TerminalPanel, SessionId, &mut Window, &mut Context<TerminalPanel>)| {
+                let weak = weak.clone();
+                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    let _ = weak.update(cx, |this, cx| f(this, id, window, cx));
+                }
+            };
+            let menu = menu.item(PopupMenuItem::new("Split Terminal").on_click(action(|this, id, window, cx| {
+                this.split(Some(id), window, cx);
+            })));
+            let menu = if in_split { menu.item(PopupMenuItem::new("Unsplit Terminal").on_click(action(TerminalPanel::unsplit))) } else { menu };
+            menu.item(PopupMenuItem::new("Rename…").on_click(action(TerminalPanel::rename)))
+                .item(PopupMenuItem::new("Move Terminal into Editor Area").on_click(action(TerminalPanel::move_to_editor)))
+                .separator()
+                .item(PopupMenuItem::new("Kill Terminal").on_click(action(TerminalPanel::kill)))
+        }
+    }
+
+    /// With a single terminal in the panel there is no list: its name is shown in the panel's bar instead, as in
+    /// VS Code, with the list's double click (rename) and menu.
+    pub fn single_title(this: &Entity<Self>, cx: &App) -> Option<AnyElement> {
+        let panel = this.read(cx);
+        let [id] = panel.layout.order()[..] else { return None };
+        let title = panel.sessions.get(&id)?.read(cx).title().clone();
+        let theme = cx.theme();
+        let weak = this.downgrade();
+        let rename = weak.clone();
+        Some(
+            h_flex()
+                .id("terminal-title")
+                .test_support()
+                .flex_none()
+                .max_w(px(240.))
+                .h(px(22.))
+                .px_1p5()
+                .mr_1()
+                .gap_1()
+                .rounded(theme.radius)
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .hover(|style| style.bg(theme.list_hover))
+                .child(Icon::new(Lucide::SquareTerminal).xsmall())
+                .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(title))
+                .on_click(move |event: &ClickEvent, window, cx| {
+                    if event.click_count() >= 2 {
+                        let _ = rename.update(cx, |this, cx| this.rename(id, window, cx));
+                    }
+                })
+                .context_menu(Self::entry_menu(weak, id, false))
+                .into_any_element(),
+        )
     }
 
     fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {

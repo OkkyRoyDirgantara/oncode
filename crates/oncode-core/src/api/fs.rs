@@ -106,9 +106,12 @@ pub async fn fs_trash(core: &Shared, window: &str, paths: Vec<String>) -> AppRes
     Ok(oncode_workspace::trash(&resolved).await?)
 }
 
+/// Files of the project whose path matches `pattern`, best first. Files Git ignores are included when their folder
+/// is not ignored (`.env`); one that is gone is left out, because the watcher may drop some of their changes.
 pub async fn quick_open(core: &Shared, window: &str, pattern: String, limit: u32) -> AppResult<Vec<QuickOpenItem>> {
-    let index = core.with_workspace(window, |ws| ws.index.clone())?;
-    let items = index.read().unwrap().query(&pattern, limit.min(200) as usize);
+    let (root, index) = core.with_workspace(window, |ws| (ws.root.clone(), ws.index.clone()))?;
+    let mut items = index.read().unwrap().query(&pattern, limit.min(200) as usize);
+    items.retain(|item| !item.ignored || root.join(&item.path).is_file());
     Ok(items)
 }
 
@@ -352,5 +355,33 @@ mod tests {
         .await;
         assert_eq!(window, "w1");
         assert_eq!(paths(quick_open(&t.core, "w1", "extra".into(), 10).await.unwrap()), ["src/extra.rs"]);
+    }
+
+    #[tokio::test]
+    async fn quick_open_lists_files_git_ignores_outside_ignored_folders() {
+        let t = TestCore::new();
+        let project = t.project("project");
+        std::fs::write(project.join(".gitignore"), ".env*\nnode_modules/\n").unwrap();
+        std::fs::write(project.join(".env"), "A=1\n").unwrap();
+        std::fs::create_dir_all(project.join("node_modules/pkg")).unwrap();
+        std::fs::write(project.join("node_modules/pkg/.env"), "").unwrap();
+        workspace_open(&t.core, "w1", project.to_string_lossy().into_owned()).await.unwrap();
+        let found = |pattern: &'static str| {
+            let core = t.core.clone();
+            async move { quick_open(&core, "w1", pattern.into(), 10).await.unwrap().into_iter().map(|i| (i.path, i.ignored)).collect::<Vec<_>>() }
+        };
+        assert_eq!(found(".env").await, [(".env".to_string(), true)], "nothing from node_modules");
+
+        // Created from outside: the watcher reports it apart, and it is listed.
+        std::fs::write(project.join(".env.local"), "").unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while found("env.local").await.is_empty() {
+            assert!(std::time::Instant::now() < deadline, ".env.local was not listed");
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+
+        // Deleted: left out at once, even before the watcher reports it.
+        std::fs::remove_file(project.join(".env")).unwrap();
+        assert_eq!(found(".env").await, [(".env.local".to_string(), true)]);
     }
 }

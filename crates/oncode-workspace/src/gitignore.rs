@@ -44,7 +44,17 @@ pub(crate) fn read_common_dir(git_dir: &Path) -> Option<PathBuf> {
 /// A tree walker that uses [`IgnoreRules`]: hidden files are included, `.git` and ignored
 /// entries are skipped, symlinks are not followed.
 pub(crate) fn walk_builder(root: &Path) -> WalkBuilder {
+    rules_walker(root, Arc::new(IgnoreRules::new(root)), false)
+}
+
+/// Like [`walk_builder`], but the files Git ignores are walked too, when the folder they are in is not ignored
+/// (`.env`, `debug.log`); the rules returned tell them apart. Ignored folders are still skipped whole.
+pub(crate) fn walk_builder_with_ignored_files(root: &Path) -> (WalkBuilder, Arc<IgnoreRules>) {
     let rules = Arc::new(IgnoreRules::new(root));
+    (rules_walker(root, rules.clone(), true), rules)
+}
+
+fn rules_walker(root: &Path, rules: Arc<IgnoreRules>, ignored_files: bool) -> WalkBuilder {
     let mut builder = WalkBuilder::new(root);
     builder.standard_filters(false).follow_links(false).filter_entry(move |entry| {
         if entry.depth() == 0 {
@@ -55,6 +65,9 @@ pub(crate) fn walk_builder(root: &Path) -> WalkBuilder {
         }
         let path = entry.path();
         let is_dir = entry.file_type().is_some_and(|t| t.is_dir());
+        if ignored_files && !is_dir {
+            return true;
+        }
         match path.parent() {
             Some(parent) => !rules.is_entry_ignored(parent, path, is_dir),
             None => true,
