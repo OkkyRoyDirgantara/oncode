@@ -92,6 +92,24 @@ pub async fn fs_copy_into(core: &Shared, window: &str, sources: Vec<String>, des
     Ok(copied.into_iter().map(|path| path.to_string_lossy().into_owned()).collect())
 }
 
+/// Writes `bytes` to a new file `<stem>.<extension>` in the project folder `dir` (`<stem>-1.<extension>`, … when the
+/// name is taken), e.g. an image pasted into the Explorer. Never overwrites; returns the file's path.
+pub async fn fs_write_new_file(core: &Shared, window: &str, dir: String, stem: String, extension: String, bytes: Vec<u8>) -> AppResult<String> {
+    let dir = core.resolve(window, &dir)?;
+    let path = oncode_workspace::write_new_file(&dir, &stem, &extension, bytes).await?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// Pastes copied files or folders (from the Explorer or the system's file manager) into the project folder `dest_dir`:
+/// like [`fs_copy_into`], but a name that is taken gets a free one (`notes copy.txt`), so a file can be pasted into
+/// its own folder. Returns the paths of the copies.
+pub async fn fs_paste_into(core: &Shared, window: &str, sources: Vec<String>, dest_dir: String) -> AppResult<Vec<String>> {
+    let dest_dir = core.resolve(window, &dest_dir)?;
+    let sources: Vec<PathBuf> = sources.into_iter().map(PathBuf::from).collect();
+    let copied = oncode_workspace::copy_into_keeping_both(&sources, &dest_dir).await?;
+    Ok(copied.into_iter().map(|path| path.to_string_lossy().into_owned()).collect())
+}
+
 /// Moves files or folders to the OS trash.
 pub async fn fs_trash(core: &Shared, window: &str, paths: Vec<String>) -> AppResult<()> {
     let root = core.workspace_root(window)?;

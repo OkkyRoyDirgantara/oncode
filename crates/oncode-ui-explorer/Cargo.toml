@@ -15,6 +15,8 @@ serde.workspace = true
 serde_json.workspace = true
 oncode-workspace = { path = "../oncode-workspace" }
 oncode-git = { path = "../oncode-git" }
+# Pasted screenshots that arrive as a bitmap (Windows) are stored as PNG; the version GPUI uses, so nothing extra is compiled.
+image = { version = "0.25", default-features = false, features = ["png", "bmp", "tiff"] }
 
 [dev-dependencies]
 oncode-ui = { path = "../oncode-ui", features = ["test-support"] }

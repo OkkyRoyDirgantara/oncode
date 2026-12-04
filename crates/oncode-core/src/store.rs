@@ -24,6 +24,8 @@ struct Persisted {
     skipped_version: Option<String>,
     /// SFTP destinations (`user@host:/path`) each folder may upload to, as the user allowed.
     sftp_destinations: BTreeMap<String, Vec<String>>,
+    /// The SFTP profile chosen in each folder (the active one), when it is not the configuration's default.
+    sftp_profiles: BTreeMap<String, String>,
     /// Sections under sidebar views (e.g. the Outline under the Explorer) that were expanded (`true`)
     /// or collapsed by the user.
     sidebar_sections: BTreeMap<String, bool>,
@@ -98,6 +100,17 @@ impl Store {
     pub fn set_sidebar_section_expanded(&self, id: &str, expanded: bool) {
         self.update(|d| {
             d.sidebar_sections.insert(id.to_string(), expanded);
+        });
+    }
+
+    /// The SFTP profile last chosen in folder `root`.
+    pub fn sftp_profile(&self, root: &str) -> Option<String> {
+        self.data.lock().unwrap().sftp_profiles.get(root).cloned()
+    }
+
+    pub fn set_sftp_profile(&self, root: &str, profile: &str) {
+        self.update(|d| {
+            d.sftp_profiles.insert(root.to_string(), profile.to_string());
         });
     }
 
@@ -191,6 +204,18 @@ mod tests {
         assert_eq!(Store::load(path.clone()).sidebar_section_expanded("outline"), Some(true));
         store.set_sidebar_section_expanded("outline", false);
         assert_eq!(Store::load(path).sidebar_section_expanded("outline"), Some(false));
+    }
+
+    #[test]
+    fn the_chosen_sftp_profile_is_remembered_per_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let store = Store::load(path.clone());
+        assert_eq!(store.sftp_profile("/a"), None);
+        store.set_sftp_profile("/a", "production");
+        store.set_sftp_profile("/b", "staging");
+        let reloaded = Store::load(path);
+        assert_eq!((reloaded.sftp_profile("/a").as_deref(), reloaded.sftp_profile("/b").as_deref()), (Some("production"), Some("staging")));
     }
 
     #[test]

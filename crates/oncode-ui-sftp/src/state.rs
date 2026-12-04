@@ -26,6 +26,8 @@ pub enum LastResult {
 pub enum FolderEvent {
     /// `.oncode/sftp.json` was created, changed, or removed.
     ConfigChanged,
+    /// Another profile was made the active one.
+    ProfileChanged,
     /// A file was saved (absolute path); upload on save decides what to do.
     Saved(String),
     /// A transfer wrote to or deleted on the server, so what the Remote Explorer lists may be out of date.
@@ -37,7 +39,8 @@ pub struct SftpFolder {
     pub root: String,
     /// `None` without a configuration; `Err` holds why it could not be read.
     pub config: Option<Result<SftpConfig, String>>,
-    /// The profile chosen in this window; the configuration's default when `None`.
+    /// The profile chosen in this folder (remembered across sessions); the configuration's default when `None`
+    /// or no longer configured. Upload on save, the commands and the status bar use it.
     pub profile: Option<String>,
     pub log: Vec<SftpLogEntry>,
     pub progress: Option<SftpProgress>,
@@ -132,7 +135,8 @@ impl SftpFolder {
             let (core, root) = (this.env.core.clone(), this.root.clone());
             spawn_core(cx, async move { sftp_api::sftp_close(&core, &root).await }).detach();
         }));
-        let mut this = Self { env, root, config: None, profile: None, log: Vec::new(), progress: None, remote_changed: false, last: None, operation: None, registered: false, pending_reveal: None, _subscriptions: subscriptions };
+        let profile = sftp_api::sftp_chosen_profile(&env.core, &root);
+        let mut this = Self { env, root, config: None, profile, log: Vec::new(), progress: None, remote_changed: false, last: None, operation: None, registered: false, pending_reveal: None, _subscriptions: subscriptions };
         this.config = this.read_config();
         this
     }
@@ -172,6 +176,29 @@ impl SftpFolder {
 
     pub fn profile_name(&self) -> Option<String> {
         self.active_profile().map(|(name, _)| name)
+    }
+
+    /// The configured profiles, in order (with their names).
+    pub fn profiles(&self) -> Vec<(String, Profile)> {
+        self.valid_config().map(|config| config.profiles.iter().map(|(name, profile)| (name.clone(), profile.clone())).collect()).unwrap_or_default()
+    }
+
+    /// Whether there are several profiles: the Remote Explorer lists each, and the switcher shows.
+    pub fn has_several_profiles(&self) -> bool {
+        self.valid_config().is_some_and(|config| config.profiles.len() > 1)
+    }
+
+    /// Makes `name` the active profile, remembered for this folder.
+    pub fn set_profile(&mut self, name: &str, cx: &mut Context<Self>) {
+        if self.profile_name().as_deref() == Some(name) && self.profile.is_some() {
+            return;
+        }
+        self.profile = Some(name.to_string());
+        self.last = None;
+        let (core, root, name) = (self.env.core.clone(), self.root.clone(), name.to_string());
+        cx.background_spawn(async move { sftp_api::sftp_choose_profile(&core, &root, &name) }).detach();
+        cx.emit(FolderEvent::ProfileChanged);
+        cx.notify();
     }
 
     pub fn set_last(&mut self, last: Option<LastResult>, cx: &mut Context<Self>) {

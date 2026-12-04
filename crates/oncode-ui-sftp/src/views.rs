@@ -23,6 +23,8 @@ impl Render for SftpStatus {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let folder = self.folder.read(cx);
         let Some(profile) = folder.profile_name() else { return div().into_any_element() };
+        // With several profiles this is the switcher.
+        let several = folder.has_several_profiles();
         let theme = cx.theme();
         let activity = match (&folder.progress, &folder.last) {
             (Some(progress), _) => Some((format!("{} {}/{}", if progress.action == "Downloading" { "↓" } else { "↑" }, progress.done + 1, progress.total), theme.muted_foreground)),
@@ -41,7 +43,9 @@ impl Render for SftpStatus {
             .hover(|style| style.bg(theme.list_hover))
             .child(Icon::new(Lucide::Server).xsmall())
             .child(SharedString::from(format!("SFTP: {profile}")))
+            .when(several, |el| el.child(Icon::new(Lucide::ChevronsUpDown).xsmall().text_color(theme.muted_foreground)))
             .when_some(activity, |el, (text, color)| el.child(div().text_color(color).child(SharedString::from(text))))
+            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(if several { "SFTP: switch the active profile" } else { "SFTP profile" }).build(window, cx))
             .on_click(|_, window, cx| oncode_ui::execute("sftp.setProfile", serde_json::Value::Null, window, cx))
             .into_any_element()
     }

@@ -14,6 +14,7 @@ pub mod keys;
 pub mod menubar;
 pub mod model;
 pub mod overlay;
+pub mod quick_access;
 pub mod quick_pick;
 pub mod repos;
 pub mod shell;
@@ -41,6 +42,7 @@ pub fn init(app: OnCode, cx: &mut gpui_kit::App) {
     themes::install(cx);
     app::install(app, cx);
     commands::install(cx);
+    quick_access::install(cx);
     workbench::install(cx);
     repos::install(cx);
     editor::install(cx);

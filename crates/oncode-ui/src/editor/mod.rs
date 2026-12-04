@@ -5,6 +5,7 @@ mod buffer;
 pub mod context_menu;
 pub mod document_symbols;
 pub mod format;
+pub mod goto_line;
 pub mod goto_symbol;
 pub mod image;
 mod language;
@@ -39,7 +40,7 @@ pub use view::{FileTab, FileView};
 use crate::commands::Command;
 use crate::quick_pick::{quick_pick, PickItem, QuickPickOptions};
 use crate::model::{OpenOptions, TabData};
-use crate::overlay::{self, TextPrompt};
+use crate::overlay;
 use crate::shell::file_tab;
 use crate::workbench::{register_feature, register_tab_kind, Env, StatusAlign, StatusItem, TabContent, TabKind, Workbench, WorkbenchEvent};
 use crate::Lucide;
@@ -173,6 +174,10 @@ pub(crate) fn install(cx: &mut App) {
     cx.set_global(PendingBuffers::default());
     register_tab_kind(cx, "file", FileKind);
     register_feature(cx, setup);
+    // Quick Open's modes for the editor, after the files and `>`: `@`, `:`, `#`.
+    crate::quick_access::register(crate::quick_access::QuickAccessMode::new("@", "Go to Symbol in Editor", goto_symbol::symbol_mode), cx);
+    crate::quick_access::register(crate::quick_access::QuickAccessMode::new(":", "Go to Line/Column", goto_line::line_mode), cx);
+    crate::quick_access::register(crate::quick_access::QuickAccessMode::new("#", "Go to Symbol in Workspace", goto_symbol::workspace_symbol_mode), cx);
 }
 
 fn setup(workbench: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>) {
@@ -240,19 +245,8 @@ fn setup(workbench: &mut Workbench, window: &mut Window, cx: &mut Context<Workbe
         .when(has_text.clone()),
     );
     workbench.register_command(
-        Command::new("editor.gotoLine", "Go to Line…", with_file(|view, _, _, window, cx| {
-            let (line, column, _) = view.read(cx).cursor_info(cx);
-            let answer = overlay::prompt_text(TextPrompt::new("Go to line", "Go").placeholder(format!("{line}:{column}")), window, cx);
-            window
-                .spawn(cx, async move |cx| {
-                    let Some(text) = answer.await else { return };
-                    let mut parts = text.split(':').map(|part| part.trim().parse::<u32>().ok());
-                    let Some(Some(line)) = parts.next() else { return };
-                    let column = parts.next().flatten().unwrap_or(1).saturating_sub(1);
-                    let _ = view.update_in(cx, |view, window, cx| view.reveal(&Reveal { line: line.max(1), column, length: None }, window, cx));
-                })
-                .detach();
-        }))
+        // Quick Open with `:` typed, as in VS Code.
+        Command::new("editor.gotoLine", "Go to Line/Column…", |_: &Value, window: &mut Window, cx: &mut App| crate::quick_access::open(":", window, cx))
         .category("Edit")
         .key("Mod+G")
         .when(has_text.clone()),
@@ -405,20 +399,13 @@ fn setup(workbench: &mut Workbench, window: &mut Window, cx: &mut Context<Workbe
         .when(has_text.clone()),
     );
     workbench.register_command(
-        Command::new("editor.gotoSymbol", "Go to Symbol in Editor…", with_file(|view, buffer, state, window, cx| goto_symbol::goto_symbol_in_editor(view, buffer, state, window, cx)))
+        Command::new("editor.gotoSymbol", "Go to Symbol in Editor…", |_: &Value, window: &mut Window, cx: &mut App| crate::quick_access::open("@", window, cx))
             .category("Go")
             .key("Mod+Shift+O")
             .when(has_text.clone()),
     );
     workbench.register_command(
-        Command::new("workbench.gotoSymbol", "Go to Symbol in Workspace…", {
-            let weak = weak.clone();
-            move |_: &Value, window: &mut Window, cx: &mut App| {
-                if let Some(workbench) = weak.upgrade() {
-                    goto_symbol::goto_symbol_in_workspace(&workbench, window, cx);
-                }
-            }
-        })
+        Command::new("workbench.gotoSymbol", "Go to Symbol in Workspace…", |_: &Value, window: &mut Window, cx: &mut App| crate::quick_access::open("#", window, cx))
         .category("Go")
         .key("Mod+T")
         .when({

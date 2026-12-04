@@ -16,7 +16,7 @@ pub mod watcher;
 
 pub use error::{Result, WsError, WsErrorCode};
 pub use fs::{
-    copy_into, create_dir, create_file, is_inside, open_file, open_file_with_encoding, read_bytes, read_dir, rename, save_file, stat, trash, DirEntry, Eol,
+    copy_into, copy_into_keeping_both, copy_name, create_dir, create_file, is_inside, open_file, open_file_with_encoding, read_bytes, read_dir, rename, save_file, stat, trash, write_new_file, DirEntry, Eol,
     FileStat, OpenedFile, TextFile,
 };
 pub use index::{FileIndex, QuickOpenItem};
