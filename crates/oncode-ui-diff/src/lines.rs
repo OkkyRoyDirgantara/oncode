@@ -83,17 +83,28 @@ pub fn real_lines(text: &str) -> Vec<&str> {
     text.split_inclusive('\n').collect()
 }
 
+/// A real line as compared: its content without the line ending, and whether it has one. `"a\r\n"` and
+/// `"a\n"` are the same line, as in VS Code: with `core.autocrlf` (Git for Windows' default) the index holds
+/// LF and the working tree CRLF, and comparing the bytes would show every line of the file as changed.
+fn line_key(line: &str) -> (&str, bool) {
+    match line.strip_suffix('\n') {
+        Some(content) => (content.strip_suffix('\r').unwrap_or(content), true),
+        None => (line, false),
+    }
+}
+
 fn op(a_from: u32, a_to: u32, b_from: u32, b_to: u32) -> SpliceOp {
     SpliceOp { a_from, a_to, b_from, b_to }
 }
 
 impl LineDiff {
-    /// Compares two contents line by line. For very large files the comparison
-    /// is time-limited; the result is still correct, just possibly less compact.
+    /// Compares two contents line by line, ignoring CRLF/LF differences (see [`line_key`]). For very large
+    /// files the comparison is time-limited; the result is still correct, just possibly less compact.
     pub fn compute(a: &str, b: &str) -> Self {
         let (a_tokens, b_tokens) = (real_lines(a), real_lines(b));
+        let (a_keys, b_keys): (Vec<_>, Vec<_>) = (a_tokens.iter().map(|line| line_key(line)).collect(), b_tokens.iter().map(|line| line_key(line)).collect());
         let deadline = Instant::now() + Duration::from_secs(3);
-        let ops = similar::capture_diff_slices_deadline(Algorithm::Myers, &a_tokens, &b_tokens, Some(deadline));
+        let ops = similar::capture_diff_slices_deadline(Algorithm::Myers, &a_keys, &b_keys, Some(deadline));
         let mut chunks: Vec<Chunk> = Vec::new();
         for item in ops {
             let (tag, old, new) = item.as_tag_tuple();
@@ -309,8 +320,9 @@ impl LineDiff {
         let push_line = |out: &mut String, sign: char, token: &str| {
             out.push(sign);
             match token.strip_suffix('\n') {
+                // Line endings are not compared, so a CRLF side shows its lines like an LF side.
                 Some(content) => {
-                    out.push_str(content);
+                    out.push_str(content.strip_suffix('\r').unwrap_or(content));
                     out.push('\n');
                 }
                 None => {
@@ -402,6 +414,29 @@ mod tests {
         assert_eq!(forward(a, b, &[second]), "1\n2\n3\n4\n5\n6\n7\nEIGHT\n9\n");
         // Reverse: only that change is restored.
         assert_eq!(reverse(a, b, &[first]), "1\n2\n3\n4\n5\n6\n7\nEIGHT\n9\n");
+    }
+
+    /// The index holds LF and the working tree CRLF (`core.autocrlf`, Git for Windows' default): one edited
+    /// line is one change, not the whole file.
+    #[test]
+    fn line_endings_alone_are_not_changes() {
+        let index = "<template>\n  <p>old</p>\n</template>\n";
+        let worktree = "<template>\r\n  <p>new</p>\r\n</template>\r\n";
+        let diff = LineDiff::compute(index, worktree);
+        assert_eq!(diff.chunks, vec![Chunk { a_from: 1, a_to: 2, b_from: 1, b_to: 2 }]);
+        assert!(LineDiff::compute("a\nb\n", "a\r\nb\r\n").chunks.is_empty());
+        assert!(LineDiff::compute("a\r\nb", "a\nb").chunks.is_empty());
+        // A missing newline at the end is still a change, whatever the line endings.
+        assert_eq!(LineDiff::compute("a\r\nb", "a\nb\n").chunks, vec![Chunk { a_from: 1, a_to: 2, b_from: 1, b_to: 2 }]);
+
+        // Staging: the backend splices the cleaned working tree (LF, as Git stores it) into the index.
+        let cleaned = worktree.replace("\r\n", "\n");
+        assert_eq!(forward(index, &cleaned, &diff.all_ops()), cleaned);
+        let one_line = diff.selection_ops(&LineSelection::Modified(1..2), Direction::Forward);
+        assert_eq!(forward(index, &cleaned, &one_line), cleaned);
+        // Discarding: the backend gives the index content the working tree's line endings first.
+        let index_crlf = index.replace('\n', "\r\n");
+        assert_eq!(reverse(&index_crlf, worktree, &diff.all_ops()), index_crlf);
     }
 
     #[test]
@@ -658,6 +693,13 @@ mod tests {
             assert_eq!(patch, "--- /dev/null\n+++ b/f\n@@ -0,0 +1,2 @@\n+x\n+y\n\\ No newline at end of file\n");
             let patch = LineDiff::compute("x\n", "").unified_patch("x\n", "", "f", Some(3));
             assert_eq!(patch, "--- a/f\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-x\n");
+        }
+
+        #[test]
+        fn a_crlf_side_shows_its_lines_without_the_carriage_return() {
+            let (a, b) = ("<p>old</p>\n<b>x</b>\n", "<p>new</p>\r\n<b>x</b>\r\n");
+            let patch = LineDiff::compute(a, b).unified_patch(a, b, "f", None);
+            assert_eq!(patch, "--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n-<p>old</p>\n+<p>new</p>\n <b>x</b>\n");
         }
 
         #[test]

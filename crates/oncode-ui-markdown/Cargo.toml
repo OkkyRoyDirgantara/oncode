@@ -11,7 +11,11 @@ description = "Markdown Preview extension for OnCode: live preview of Markdown f
 oncode-ui = { path = "../oncode-ui" }
 gpui-kit = "=0.10.0"
 serde_json.workspace = true
+# Mermaid diagrams (```mermaid blocks) to SVG, in pure Rust: no browser or Node.js, and no dependencies of its own.
+mermaid-svg = "0.8"
 
 [dev-dependencies]
 oncode-ui = { path = "../oncode-ui", features = ["test-support"] }
 gpui-kit = { version = "=0.10.0", features = ["test-support"] }
+# A picture for the diagram store's tests (the version GPUI uses).
+image = { version = "0.25", default-features = false }

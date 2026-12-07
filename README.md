@@ -50,7 +50,7 @@ The full design is in [docs/DESIGN.md](docs/DESIGN.md); the development guide is
 
 **Extensions** (built in, each can be turned off in Settings → Extensions)
 
-- **Markdown Preview** (`Ctrl+Shift+V`): live preview next to the editor
+- **Markdown Preview** (`Ctrl+Shift+V`): live preview next to the editor, with ```` ```mermaid ```` blocks drawn as diagrams
 - **Formatters** (`Shift+Alt+F`, optional Format on Save): Prettier, rustfmt, gofmt, Ruff/Black, dart format, ktlint, sql-formatter, clang-format, and others when installed; otherwise formatting comes from the language server
 - **Extra languages**: highlighting for additional languages
 - **Go to Definition without a language server**: `Ctrl+click`/`F12` searches for definitions across the whole project
