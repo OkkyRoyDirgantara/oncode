@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/*", "app"]
+# Patched third-party crates (see [patch.crates-io] below); built as dependencies, not tested here.
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.4.4"
@@ -31,3 +33,8 @@ codegen-units = 1
 lto = true
 opt-level = "s"
 strip = true
+
+# gpui-base 0.10.0 with one fix: a large file no longer makes the editor rebuild its whole text for
+# accessibility on every frame (Windows stopped responding). See vendor/gpui-base/ONCODE.md.
+[patch.crates-io]
+gpui-base = { path = "vendor/gpui-base" }

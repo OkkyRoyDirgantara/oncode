@@ -65,11 +65,13 @@ The LSP tests use a mock language server (`crates/oncode-lsp/src/mock.rs`, progr
 
 Feature crates depend only on `oncode-ui`, `oncode-core`, and the backend crates they need (exception: `scm` and `graph` use `oncode-ui-diff` to open diff tabs).
 
+`vendor/` holds third-party crates that OnCode builds with a fix of its own, in place of the crates.io copy (`[patch.crates-io]` in the workspace `Cargo.toml`). They are not workspace members, so `cargo test --workspace` does not run their tests. Each one has an `ONCODE.md` that says what was changed, why, and when the patch can go. Today: `vendor/gpui-base` (0.10.0), whose editor no longer gives its whole text to accessibility clients on every frame (large files made Windows stop responding).
+
 ## Key rules
 
 ### 1. Don't invent GPUI APIs
 
-GPUI and `gpui-component` are still pre-1.0. Before using a method, **look up its signature in the source** (`~/.cargo/registry/src/*/gpui-component-0.10.0`, `gpui-base-0.10.0`, `gpui-pre-0.3.12`). Per-component documentation: `https://gpui-kit.com/component/<name>.md` (e.g. `editor.md`, `diff.md`, `tree.md`, `list.md`, `virtual-list.md`, `menu.md`, `dialog.md`). Always import through `gpui_kit::...`, not `gpui::...`.
+GPUI and `gpui-component` are still pre-1.0. Before using a method, **look up its signature in the source** (`~/.cargo/registry/src/*/gpui-component-0.10.0`, `vendor/gpui-base` (0.10.0 with OnCode's patch), `gpui-pre-0.3.12`). Per-component documentation: `https://gpui-kit.com/component/<name>.md` (e.g. `editor.md`, `diff.md`, `tree.md`, `list.md`, `virtual-list.md`, `menu.md`, `dialog.md`). Always import through `gpui_kit::...`, not `gpui::...`.
 
 ### 2. Entity rules (double borrow = panic)
 

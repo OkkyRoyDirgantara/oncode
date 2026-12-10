@@ -1,0 +1,486 @@
+//! An input's text as AccessKit text runs.
+//!
+//! AccessKit gives an assistive client a field's text, caret and selection only when the
+//! field's node has `Role::TextRun` children (`accesskit_consumer` `supports_text_ranges`):
+//! the macOS adapter then answers `AXNumberOfCharacters`, `AXSelectedTextRange` and the text
+//! range calls, the AT-SPI adapter offers the Text interface, and the UIA adapter offers the
+//! Text pattern. Without runs a screen reader cannot read what was typed.
+//!
+//! The runs are captured at render time from the editor's text and active selection and
+//! pushed as synthetic children with `a11y_synthetic_children`. A character is a grapheme
+//! cluster, as the editor moves its caret. Character positions come from the previous frame's
+//! layout and are given only while that layout holds exactly the current text, so a run is
+//! never described with another text's geometry; the next frame brings them. A multi-line
+//! editor gets one run per line (a line keeps its line break), without character positions:
+//! its layout covers only the visible, possibly wrapped, lines.
+//!
+//! OnCode patch (not in gpui-base 0.10.0): a multi-line editor whose text is larger than
+//! [`FULL_ACCESSIBILITY_TEXT_LIMIT`] exposes only an excerpt around the caret, and no full
+//! value. The whole text used to be copied and split into graphemes on every frame (each
+//! caret blink and keystroke) while an accessibility client was connected, which is always
+//! the case on Windows once any UI Automation client asks: files of a few thousand lines
+//! made the window stop responding. Upstream fixed the same in gpui-base 0.12 (#4086,
+//! #4110), with a limit of 1 MiB.
+use std::ops::Range;
+
+use super::{InputBaseState, kind::InputModeKind};
+use crate::input::{Rope, RopeExt as _};
+use gpui::{Bounds, Pixels, Window, accesskit};
+use sum_tree::Bias;
+use unicode_segmentation::UnicodeSegmentation as _;
+
+/// Multi-line text above this many UTF-8 bytes is exposed as an excerpt around the caret,
+/// without the full value or a whole-text SetValue.
+pub(crate) const FULL_ACCESSIBILITY_TEXT_LIMIT: usize = 32 * 1024;
+
+/// The size of that excerpt, in UTF-8 bytes: about a screen of code on either side of the caret.
+const ACCESSIBILITY_EXCERPT_BYTES: usize = 4 * 1024;
+
+/// An excerpt starts and ends with whole lines when that adds at most this many bytes.
+const EXCERPT_LINE_SNAP_BYTES: usize = 512;
+
+impl<M: InputModeKind> InputBaseState<M> {
+    /// Whether the whole text is given to assistive technology, rather than an excerpt.
+    pub(super) fn exposes_full_accessibility_text(&self) -> bool {
+        !self.is_multi_line() || self.text.len() <= FULL_ACCESSIBILITY_TEXT_LIMIT
+    }
+
+    /// The runs for this frame, or None where the field gives no text: no accessibility
+    /// client, or a masked or unexposed value.
+    pub(super) fn accessibility_text_runs(&self, window: &Window) -> Option<A11yTextRuns> {
+        let accessibility = self.accessibility.as_ref()?;
+        if !window.is_a11y_active() || !accessibility.value_exposed() || self.masked {
+            return None;
+        }
+        let range = self.selected_range();
+        let selection = if self.is_selection_reversed() {
+            (range.end, range.start)
+        } else {
+            (range.start, range.end)
+        };
+        if !self.exposes_full_accessibility_text() {
+            return capture_excerpt(&self.text, selection, window.scale_factor());
+        }
+        let text = self.text.to_string();
+        // The previous frame's layout describes this text only while its one line has
+        // exactly this text's length.
+        let has_layout = !self.is_multi_line()
+            && self.last_layout.as_ref().is_some_and(|layout| {
+                layout.lines.len() == 1
+                    && layout.visible_line_byte_offsets.first() == Some(&0)
+                    && layout.lines[0].len() == text.len()
+            });
+        A11yTextRuns::capture(&text, selection, window.scale_factor(), |bytes| {
+            has_layout.then(|| self.range_to_bounds(&bytes)).flatten()
+        })
+    }
+}
+
+/// The runs of the excerpt of `text` around the caret (`selection.1`), with the selection
+/// clipped to it.
+fn capture_excerpt(
+    text: &Rope,
+    (anchor, focus): (usize, usize),
+    scale: f32,
+) -> Option<A11yTextRuns> {
+    let focus = text.clip_offset(focus, Bias::Left);
+    let range = excerpt_range(text, focus);
+    let anchor = anchor.clamp(range.start, range.end) - range.start;
+    let focus = focus.clamp(range.start, range.end) - range.start;
+    let excerpt = text.slice(range).to_string();
+    A11yTextRuns::capture(&excerpt, (anchor, focus), scale, |_| None)
+}
+
+/// The bytes of `text` exposed around `focus`: at most [`ACCESSIBILITY_EXCERPT_BYTES`] (plus
+/// what completes the first and last line), on character boundaries.
+fn excerpt_range(text: &Rope, focus: usize) -> Range<usize> {
+    let len = text.len();
+    let start = focus
+        .saturating_sub(ACCESSIBILITY_EXCERPT_BYTES / 2)
+        .min(len.saturating_sub(ACCESSIBILITY_EXCERPT_BYTES));
+    let mut start = text.clip_offset(start, Bias::Right).min(focus);
+    let mut end = text
+        .clip_offset((start + ACCESSIBILITY_EXCERPT_BYTES).min(len), Bias::Left)
+        .max(focus);
+    let line_start = text.line_start_offset(text.offset_to_point(start).row);
+    if start - line_start <= EXCERPT_LINE_SNAP_BYTES {
+        start = line_start;
+    }
+    let line_end = text.line_end_offset(text.offset_to_point(end).row);
+    if line_end.saturating_sub(end) <= EXCERPT_LINE_SNAP_BYTES {
+        end = line_end.max(end);
+    }
+    start..end
+}
+
+/// AccessKit's per-run lists hold `u8`s, so a run holds at most this many characters.
+const RUN_CHARACTERS: usize = u8::MAX as usize;
+
+/// One run's share of the field's text.
+struct Run {
+    text: String,
+    character_lengths: Vec<u8>,
+    word_starts: Vec<u8>,
+    /// Each character's left edge and advance, in physical pixels, relative to `bounds.x0`.
+    geometry: Option<(Vec<f32>, Vec<f32>)>,
+    bounds: Option<accesskit::Rect>,
+    /// The index of this run's first character in the whole text.
+    start: usize,
+    /// Whether the next run continues this run's line (a line longer than one run).
+    continues: bool,
+}
+
+/// The field's text runs and its selection, as character positions in those runs.
+pub(crate) struct A11yTextRuns {
+    runs: Vec<Run>,
+    anchor: usize,
+    focus: usize,
+}
+
+/// One grapheme of the field: its bytes in the text and, when known, its laid-out bounds.
+pub(crate) struct Grapheme<'a> {
+    pub(crate) text: &'a str,
+    pub(crate) is_word_start: bool,
+    pub(crate) bounds: Option<Bounds<Pixels>>,
+}
+
+impl A11yTextRuns {
+    /// `selection` is the active selection as byte offsets (anchor, focus); `bounds_of` gives a
+    /// byte range's laid-out bounds in window coordinates, or None.
+    pub(crate) fn capture(
+        text: &str,
+        selection: (usize, usize),
+        scale: f32,
+        bounds_of: impl Fn(std::ops::Range<usize>) -> Option<Bounds<Pixels>>,
+    ) -> Option<Self> {
+        let graphemes = graphemes(text, &bounds_of);
+        // A grapheme longer than a u8 of bytes cannot be described; expose nothing rather
+        // than a run whose lengths do not add up to its text.
+        if graphemes
+            .iter()
+            .any(|g| g.text.len() > usize::from(u8::MAX))
+        {
+            return None;
+        }
+        let has_geometry = graphemes.iter().all(|g| g.bounds.is_some());
+        let mut runs: Vec<Run> = Vec::new();
+        let mut start = 0;
+        for line in lines(&graphemes) {
+            let chunks: Vec<_> = line.chunks(RUN_CHARACTERS).collect();
+            let last = chunks.len() - 1;
+            for (index, chunk) in chunks.into_iter().enumerate() {
+                let mut run = Run::new(chunk, has_geometry, scale);
+                run.start = start;
+                run.continues = index < last;
+                start += chunk.len();
+                runs.push(run);
+            }
+        }
+        if runs.last().is_none_or(Run::ends_line) {
+            // An empty field, or a text ending in a line break, still has a caret after its
+            // last character, and a caret needs a run to sit in.
+            let mut run = Run::new(&[], false, scale);
+            run.start = start;
+            runs.push(run);
+        }
+        Some(Self {
+            runs,
+            anchor: character_index(text, selection.0),
+            focus: character_index(text, selection.1),
+        })
+    }
+
+    pub(crate) fn push(self, builder: &mut gpui::A11ySubtreeBuilder) {
+        let ids: Vec<_> = (0..self.runs.len())
+            .map(|index| builder.synthetic_node_id(("text-run", index)))
+            .collect();
+        let anchor = position(&self.runs, &ids, self.anchor);
+        let focus = position(&self.runs, &ids, self.focus);
+        let mut previous_continues = false;
+        for (index, run) in self.runs.into_iter().enumerate() {
+            let id = ids[index];
+            let mut node = accesskit::Node::new(accesskit::Role::TextRun);
+            if run.continues {
+                node.set_next_on_line(ids[index + 1]);
+            }
+            if previous_continues {
+                node.set_previous_on_line(ids[index - 1]);
+            }
+            previous_continues = run.continues;
+            node.set_value(run.text);
+            node.set_character_lengths(run.character_lengths);
+            node.set_word_starts(run.word_starts);
+            if let Some((positions, widths)) = run.geometry {
+                node.set_character_positions(positions);
+                node.set_character_widths(widths);
+            }
+            if let Some(bounds) = run.bounds {
+                node.set_bounds(bounds);
+            }
+            builder.push_child(id, node);
+        }
+        builder
+            .parent_node()
+            .set_text_selection(accesskit::TextSelection { anchor, focus });
+    }
+}
+
+impl Run {
+    fn new(chunk: &[Grapheme<'_>], has_geometry: bool, scale: f32) -> Self {
+        let text: String = chunk.iter().map(|g| g.text).collect();
+        let character_lengths = chunk.iter().map(|g| g.text.len() as u8).collect();
+        let word_starts = chunk
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| g.is_word_start)
+            .map(|(index, _)| index as u8)
+            .collect();
+        let bounds: Option<Vec<Bounds<Pixels>>> =
+            has_geometry.then(|| chunk.iter().filter_map(|g| g.bounds).collect());
+        let run_bounds = bounds.as_ref().and_then(|all| union(all, scale));
+        let geometry = bounds.zip(run_bounds).map(|(all, run)| {
+            let positions = all
+                .iter()
+                .map(|b| f32::from(b.origin.x) * scale - run.x0 as f32)
+                .collect();
+            let widths = all
+                .iter()
+                .map(|b| f32::from(b.size.width) * scale)
+                .collect();
+            (positions, widths)
+        });
+        Self {
+            text,
+            character_lengths,
+            word_starts,
+            geometry,
+            bounds: run_bounds,
+            start: 0,
+            continues: false,
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.character_lengths.len()
+    }
+
+    /// Whether this run ends its line with a line break.
+    fn ends_line(&self) -> bool {
+        self.text.ends_with(['\n', '\r'])
+    }
+}
+
+/// The graphemes split into lines, each line keeping its line break.
+fn lines<'a, 'b>(graphemes: &'b [Grapheme<'a>]) -> Vec<&'b [Grapheme<'a>]> {
+    let mut lines = Vec::new();
+    let mut start = 0;
+    for (index, g) in graphemes.iter().enumerate() {
+        if is_line_break(g.text) {
+            lines.push(&graphemes[start..=index]);
+            start = index + 1;
+        }
+    }
+    if start < graphemes.len() {
+        lines.push(&graphemes[start..]);
+    }
+    lines
+}
+
+fn is_line_break(grapheme: &str) -> bool {
+    matches!(grapheme, "\n" | "\r\n" | "\r")
+}
+
+fn graphemes<'a>(
+    text: &'a str,
+    bounds_of: &impl Fn(std::ops::Range<usize>) -> Option<Bounds<Pixels>>,
+) -> Vec<Grapheme<'a>> {
+    // A word starts at the first character after whitespace, so trailing whitespace stays
+    // with the word before it (AccessKit's `word_starts` convention).
+    let mut was_space = true;
+    text.grapheme_indices(true)
+        .map(|(start, grapheme)| {
+            let is_space = grapheme.chars().all(char::is_whitespace);
+            let is_word_start = was_space && !is_space && start != 0;
+            was_space = is_space;
+            Grapheme {
+                text: grapheme,
+                is_word_start,
+                bounds: bounds_of(start..start + grapheme.len()),
+            }
+        })
+        .collect()
+}
+
+/// The grapheme index at byte `offset`, counting a grapheme the offset falls inside as before it.
+fn character_index(text: &str, offset: usize) -> usize {
+    text.grapheme_indices(true)
+        .take_while(|(start, _)| *start < offset)
+        .count()
+}
+
+/// The position of the `index`-th character of the whole text, in its run. An index at the
+/// end of a run that does not end in a line break sits at that run's end, never at the start
+/// of the next run; after a line break it sits at the start of the next line.
+fn position(runs: &[Run], ids: &[accesskit::NodeId], index: usize) -> accesskit::TextPosition {
+    let last = runs.len() - 1;
+    let run = runs
+        .iter()
+        .position(|run| {
+            let end = run.start + run.len();
+            index < end || (index == end && !run.ends_line())
+        })
+        .unwrap_or(last);
+    accesskit::TextPosition {
+        node: ids[run],
+        character_index: index.saturating_sub(runs[run].start).min(runs[run].len()),
+    }
+}
+
+/// The physical-pixel rectangle around every bounds in `all`.
+fn union(all: &[Bounds<Pixels>], scale: f32) -> Option<accesskit::Rect> {
+    let first = all.first()?;
+    let mut rect = *first;
+    for bounds in &all[1..] {
+        rect = rect.union(bounds);
+    }
+    Some(accesskit::Rect {
+        x0: f64::from(f32::from(rect.origin.x) * scale),
+        y0: f64::from(f32::from(rect.origin.y) * scale),
+        x1: f64::from(f32::from(rect.origin.x + rect.size.width) * scale),
+        y1: f64::from(f32::from(rect.origin.y + rect.size.height) * scale),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn capture(text: &str, selection: (usize, usize)) -> A11yTextRuns {
+        A11yTextRuns::capture(text, selection, 1.0, |_| None).unwrap()
+    }
+
+    fn texts(runs: &A11yTextRuns) -> Vec<&str> {
+        runs.runs.iter().map(|run| run.text.as_str()).collect()
+    }
+
+    fn at(runs: &A11yTextRuns, index: usize) -> (usize, usize) {
+        let ids: Vec<_> = (0..runs.runs.len() as u64).map(accesskit::NodeId).collect();
+        let p = position(&runs.runs, &ids, index);
+        (p.node.0 as usize, p.character_index)
+    }
+
+    #[test]
+    fn a_single_line_is_one_run() {
+        let runs = capture("abc", (1, 1));
+        assert_eq!(texts(&runs), ["abc"]);
+        assert_eq!(at(&runs, runs.focus), (0, 1));
+        assert_eq!(at(&runs, 3), (0, 3));
+    }
+
+    #[test]
+    fn an_empty_text_has_a_run_for_the_caret() {
+        let runs = capture("", (0, 0));
+        assert_eq!(texts(&runs), [""]);
+        assert_eq!(at(&runs, 0), (0, 0));
+    }
+
+    #[test]
+    fn each_line_is_a_run_keeping_its_break() {
+        let runs = capture("ab\ncd\r\ne", (0, 0));
+        assert_eq!(texts(&runs), ["ab\n", "cd\r\n", "e"]);
+        assert_eq!(runs.runs[1].character_lengths, [1, 1, 2]);
+        // After a break the caret is at the next line's start.
+        assert_eq!(at(&runs, 3), (1, 0));
+        assert_eq!(at(&runs, 2), (0, 2));
+        assert_eq!(at(&runs, 6), (2, 0));
+        assert_eq!(at(&runs, 7), (2, 1));
+    }
+
+    #[test]
+    fn a_trailing_break_gets_an_empty_last_line() {
+        let runs = capture("ab\n", (3, 3));
+        assert_eq!(texts(&runs), ["ab\n", ""]);
+        assert_eq!(at(&runs, runs.focus), (1, 0));
+    }
+
+    #[test]
+    fn a_selection_across_lines_maps_both_ends() {
+        let text = "one\ntwo";
+        // Reversed: anchor after "tw", focus after "o".
+        let runs = capture(text, (6, 1));
+        assert_eq!(at(&runs, runs.anchor), (1, 2));
+        assert_eq!(at(&runs, runs.focus), (0, 1));
+    }
+
+    #[test]
+    fn a_long_line_continues_over_runs() {
+        let line = "x".repeat(RUN_CHARACTERS + 3);
+        let text = format!("{line}\ny");
+        let runs = capture(&text, (0, 0));
+        assert_eq!(runs.runs.len(), 3);
+        assert!(runs.runs[0].continues);
+        assert!(!runs.runs[1].continues);
+        assert_eq!(runs.runs[1].text, "xxx\n");
+        // The end of a full run stays in it.
+        assert_eq!(at(&runs, RUN_CHARACTERS), (0, RUN_CHARACTERS));
+        assert_eq!(at(&runs, RUN_CHARACTERS + 4), (2, 0));
+    }
+
+    fn numbered_lines(count: usize) -> Rope {
+        Rope::from((0..count).map(|n| format!("line {n}\n")).collect::<String>().as_str())
+    }
+
+    #[test]
+    fn a_large_text_is_exposed_as_whole_lines_around_the_caret() {
+        let text = numbered_lines(20_000);
+        assert!(text.len() > FULL_ACCESSIBILITY_TEXT_LIMIT);
+        let focus = text.line_start_offset(10_000) + 2;
+        let range = excerpt_range(&text, focus);
+        assert!(range.len() <= ACCESSIBILITY_EXCERPT_BYTES + 2 * EXCERPT_LINE_SNAP_BYTES);
+        assert!(range.len() >= ACCESSIBILITY_EXCERPT_BYTES / 2);
+        assert!(range.contains(&focus));
+        let excerpt = text.slice(range.clone()).to_string();
+        assert!(excerpt.starts_with("line "), "starts at a line start: {excerpt:.20}");
+        assert!(!excerpt.ends_with('\n') && text.char_at(range.end) == Some('\n'), "ends at a line end");
+
+        // The caret is on its line in the excerpt.
+        let runs = capture_excerpt(&text, (focus, focus), 1.0).unwrap();
+        let ids: Vec<_> = (0..runs.runs.len() as u64).map(accesskit::NodeId).collect();
+        let caret = position(&runs.runs, &ids, runs.focus);
+        assert_eq!(runs.runs[caret.node.0 as usize].text, "line 10000\n");
+        assert_eq!(caret.character_index, 2);
+    }
+
+    #[test]
+    fn an_excerpt_reaches_both_ends_of_the_text() {
+        let text = numbered_lines(20_000);
+        let first = excerpt_range(&text, 0);
+        assert_eq!(first.start, 0);
+        assert!(first.len() >= ACCESSIBILITY_EXCERPT_BYTES);
+        let last = excerpt_range(&text, text.len());
+        assert_eq!(last.end, text.len());
+        assert!(last.len() >= ACCESSIBILITY_EXCERPT_BYTES);
+    }
+
+    #[test]
+    fn an_excerpt_keeps_characters_whole_and_clips_the_selection() {
+        // One long line of two-byte characters: no line to snap to.
+        let text = Rope::from("é".repeat(40_000).as_str());
+        let focus = 30_001; // inside a character
+        let range = excerpt_range(&text, focus);
+        let content = text.to_string();
+        assert!(content.is_char_boundary(range.start) && content.is_char_boundary(range.end));
+        assert!(range.len() <= ACCESSIBILITY_EXCERPT_BYTES);
+        // An anchor far before the excerpt is clipped to its start.
+        let runs = capture_excerpt(&text, (0, focus), 1.0).unwrap();
+        assert_eq!(runs.anchor, 0);
+        assert!(runs.focus > 0);
+    }
+
+    #[test]
+    fn characters_are_grapheme_clusters() {
+        let runs = capture("a🎉\nğ", (0, 0));
+        assert_eq!(runs.runs[0].character_lengths, [1, 4, 1]);
+        assert_eq!(runs.runs[1].character_lengths, [2]);
+    }
+}
