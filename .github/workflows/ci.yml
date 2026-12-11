@@ -23,6 +23,7 @@ jobs:
       - name: System packages (Linux)
         if: runner.os == 'Linux'
         run: |
+          sh .github/scripts/ubuntu-sources.sh
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config libwayland-dev libxkbcommon-dev \
             libxkbcommon-x11-dev libxcb1-dev libx11-dev libfontconfig-dev libfreetype-dev libssl-dev \
@@ -52,6 +53,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build Git 2.40
         run: |
+          sh .github/scripts/ubuntu-sources.sh
           sudo apt-get update
           sudo apt-get install -y build-essential libssl-dev libcurl4-gnutls-dev libexpat1-dev gettext zlib1g-dev
           # Downloaded to a file with retries: a single dropped connection does not fail the job.
