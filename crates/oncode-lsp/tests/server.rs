@@ -1,4 +1,5 @@
 //! End-to-end tests with a fake server in the form of an `sh` script. Unix only.
+//! Servers whose process lives on after it is asked to stop are tested in `server_lingering.rs`.
 #![cfg(unix)]
 
 use std::path::{Path, PathBuf};
@@ -125,21 +126,6 @@ async fn round_trip_with_a_fake_server() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn stop_kills_a_server_that_ignores_stdin_eof() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let script = write_script(dir.path(), "stubborn.sh", "echo ready >&2\nexec sleep 30\n");
-    let manager = LspManager::new();
-    let mut server = start(&manager, &sh_spec(&script, &[]), dir.path()).await;
-
-    let started = Instant::now();
-    manager.stop(server.id).await;
-    assert!(started.elapsed() < Duration::from_secs(5), "stop() took too long: {:?}", started.elapsed());
-    let info = server.exit().await;
-    assert_eq!(info.code, None, "the process should have been killed by a signal");
-    assert!(manager.ids().is_empty());
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn server_that_exits_immediately_reports_stderr_tail() {
     let dir = tempfile::tempdir().expect("tempdir");
     let script = write_script(dir.path(), "failing.sh", "echo 'boom: broken configuration' >&2\nexit 7\n");
@@ -189,20 +175,6 @@ async fn messages_before_exit_are_delivered_before_on_exit() {
     assert_eq!(info.code, Some(0));
     assert_eq!(server.messages.try_recv().ok().as_deref(), Some("{\"n\":1}"));
     assert_eq!(server.messages.try_recv().ok().as_deref(), Some("{\"n\":2}"));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn exit_is_reported_even_if_a_grandchild_keeps_the_pipes_open() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let script = write_script(dir.path(), "grandchild.sh", "sleep 4 &\necho 'parent exited' >&2\nexit 9\n");
-    let manager = LspManager::new();
-    let mut server = start(&manager, &sh_spec(&script, &[]), dir.path()).await;
-
-    let started = Instant::now();
-    let info = server.exit().await;
-    assert!(started.elapsed() < Duration::from_millis(3500), "on_exit waited for the grandchild process");
-    assert_eq!(info.code, Some(9));
-    assert!(info.stderr_tail.contains("parent exited"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
